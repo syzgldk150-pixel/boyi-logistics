@@ -4,7 +4,7 @@ import ssl
 
 from console.app_support import *  # noqa: F403
 from console.services.business_calls import call_business
-from console.services.waybill_printing import PLATFORM_LABEL_SOURCES, build_waybill_print_data, platform_print_target
+from console.services.waybill_printing import PLATFORM_LABEL_SOURCES, build_waybill_print_data, platform_print_binding
 from shared.tracking_numbers import BEST_TRACKING_PATTERN
 
 
@@ -1516,15 +1516,16 @@ class WaybillsReceiptsServiceMixin:
         # The entry frame prints the Boyi label it just saved (label=boyi).
         boyi_label = str(query.get("label", [""])[0]) == "boyi" and source == "manual"
         try:
-            target = None if boyi_label else platform_print_target(waybill, self.repository.get_linked_platform_waybill)
+            binding = None if boyi_label else platform_print_binding(
+                waybill, self.repository.get_waybill_by_no, source=source, waybill_id=waybill_id)
         except LookupError as exc:
             self._send_json(handler, HTTPStatus.CONFLICT, {"ok": False, "message": str(exc)})
             return
         except Exception:
             self._send_json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "message": "运单读取失败，请稍后重试。"})
             return
-        if target is not None:
-            self._send_platform_label(handler, target)
+        if binding is not None:
+            self._send_platform_label(handler, *binding)
             return
         try:
             print_data = build_waybill_print_data(waybill)
@@ -1535,7 +1536,7 @@ class WaybillsReceiptsServiceMixin:
             return
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "waybill": print_data})
 
-    def _send_platform_label(self, handler: BaseHTTPRequestHandler, target: dict[str, str]) -> None:
+    def _send_platform_label(self, handler: BaseHTTPRequestHandler, target: dict[str, str], print_ref: str) -> None:
         """Read the original-site label live through Agent; nothing is cached or stored."""
         context = self._receipt_attachment_context()
         if context is None:
@@ -1551,7 +1552,7 @@ class WaybillsReceiptsServiceMixin:
             return
         self._send_json(handler, HTTPStatus.OK, {"ok": True, "platform_label": {
             "platform": target["platform"], "platform_name": PLATFORM_LABEL_SOURCES[target["platform"]],
-            "waybill_no": target["waybill_no"], "calls": calls}})
+            "waybill_no": target["waybill_no"], "calls": calls, "print_ref": print_ref}})
 
     def _handle_waybill_platform_print_log(self, handler: BaseHTTPRequestHandler, waybill_id: int, query: dict) -> None:
         """After a real print from the preview, record it on the platform as the original page does."""
@@ -1561,21 +1562,28 @@ class WaybillsReceiptsServiceMixin:
         source = str(query.get("source", [""])[0]).strip()
         body = self._parse_json_body(handler)
         request_id = self._normalize_browser_request_uuid(handler.headers.get("X-Browser-Request-UUID"))
-        if source not in {"manual", "yunda", "ronghui"} or not request_id or body.get("request_id") != request_id:
+        print_ref = body.get("print_ref")
+        if (source not in {"manual", "yunda", "ronghui"} or not request_id or body.get("request_id") != request_id
+                or set(body) != {"request_id", "print_ref"} or not isinstance(print_ref, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", print_ref)):
             self._send_json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "message": "打印记录请求无效，原站打印次数未记录。"})
             return
         try:
             waybill = self.repository.get_waybill(waybill_id, source=source)
-            target = platform_print_target(waybill, self.repository.get_linked_platform_waybill) if waybill else None
+            binding = platform_print_binding(
+                waybill, self.repository.get_waybill_by_no, source=source, waybill_id=waybill_id) if waybill else None
         except LookupError as exc:
             self._send_json(handler, HTTPStatus.CONFLICT, {"ok": False, "message": str(exc)})
             return
         except Exception:
             self._send_json(handler, HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "message": "运单读取失败，原站打印次数未记录。"})
             return
-        if target is None:
-            self._send_json(handler, HTTPStatus.NOT_FOUND, {"ok": False, "message": "这张运单不打印原站面单。"})
+        if binding is None or binding[1] != print_ref:
+            self._send_json(handler, HTTPStatus.CONFLICT, {
+                "ok": False, "message": "运单或平台绑定已变化，未登记打印次数。请核对已打印的面单，勿重复打印。",
+            })
             return
+        target, _ = binding
         result = call_business(self, "platform-waybill-print-log", dict(target), trusted_context=trusted_context,
                                request_id=request_id, timeout_sec=60, write=True)
         data = result.get("data") if isinstance(result.get("data"), dict) else {}

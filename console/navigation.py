@@ -95,6 +95,7 @@ CONSOLE_MENU_REGISTRATIONS = register_console_menus(
         ConsoleMenuRegistration("waybill_entry", "/ocr", "运单录入", "录单", "file-text", "primary", group="waybill"),
         ConsoleMenuRegistration("waybill_query", "/waybills", "寄件运单查询", "运单", "list", "primary", group="waybill"),
         ConsoleMenuRegistration("line_waybills", "/line-waybills", "专线运单管理", "专线运单", "layers", "primary", group="waybill"),
+        ConsoleMenuRegistration("electronic_labels", "/electronic-labels", "电子标签打印", "电子标签", "printer", "primary", group="waybill"),
         ConsoleMenuRegistration("tracking", "/tracking", "物流跟踪", "跟踪", "search", "primary", group="waybill"),
         ConsoleMenuRegistration("receipts", "/receipts", "回单管理", "回单", "image", "primary", group="waybill"),
         ConsoleMenuRegistration("driver_delivery", "/dispatch/drivers", "司机派送", "派送", "truck", "primary", group="waybill"),

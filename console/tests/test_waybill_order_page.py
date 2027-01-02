@@ -712,3 +712,42 @@ def test_platform_confirmation_uses_the_same_full_manual_validation():
     assert manual["weight_volume"] == "10kg / 0.1m³"
     assert manual["freight_fee"] == "0.00" and manual["transfer_fee"] == ""
     assert "waybill_no" not in manual and "manual_form" not in sent[0]
+
+
+def test_labels_only_after_confirmed_link_and_never_reissue():
+    with browser_page() as (page, provider):
+        enter(page)
+        page.locator('[data-carrier="yunda"]').wait_for()
+        page.evaluate("""() => {
+          window.requests = [];
+          addEventListener("message", e => {
+            if (e.data?.type !== "boyi:original-label") return;
+            requests.push(e.data);
+            postMessage({type:"boyi:original-label-result",ok:true,requestId:e.data.requestId},location.origin);
+          });
+        }""")
+        lookup = {"ok": True, "can_print": True, "waybill": {
+            "id": 8, "source": "manual", "waybill_no": "BY00008", "platform": "yunda", "platform_no": "TEST-001",
+            "label_types": ["child", "receipt"], "receipt_required": True}}
+        page.route("**/electronic-labels/lookup?number=BY00008", lambda route: route.fulfill(json=lookup))
+        provider.view.update(phase="link_pending", version=4, manual_id=8, manual_number="BY00008", editable=False,
+                             receipt={"platform": "yunda", "number": "TEST-001", "system_price": "0"})
+        page.locator('[data-order-command="refresh"]').click()
+        page.get_by_text("只核对本地关联", exact=True).wait_for()
+        assert page.get_by_text("打印子单标签", exact=True).count() == 0
+        provider.view.update(phase="issued", version=5)
+        provider.view["fields"]["receipt_required"] = True
+        page.locator('[data-order-command="refresh"]').click()
+        page.get_by_text("打印子单标签", exact=True).wait_for()
+        assert not page.evaluate("requests")
+        for i, kind in enumerate(("子单", "回单"), 1):
+            page.get_by_text(f"打印{kind}标签", exact=True).click()
+            page.wait_for_function(f"requests.length === {i}")
+            page.get_by_text("已打开原站。", exact=False).wait_for()
+        assert [(r["kind"], r["platform"], r["number"]) for r in page.evaluate("requests")] == [
+            ("child", "yunda", "TEST-001"), ("receipt", "yunda", "TEST-001")]
+        lookup["waybill"]["platform_no"] = "CHANGED"
+        page.get_by_text("打印子单标签", exact=True).click()
+        page.get_by_text("运单绑定或标签状态已变化", exact=False).wait_for()
+        assert page.evaluate("requests.length") == 2
+        assert not any(r["action"] in ("confirm", "reconcile", "save_boyi") for r in provider.calls)

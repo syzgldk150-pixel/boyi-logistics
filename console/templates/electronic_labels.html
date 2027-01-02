@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+
+{% block title %}电子标签打印 | {{ app_title }}{% endblock %}
+{% block body_class %}electronic-labels-page{% endblock %}
+{% block breadcrumb %}电子标签打印{% endblock %}
+{% block subtitle %}按单号查找运单，使用平台原站标签打印{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/electronic_labels.css?v=20270102-labels">
+{% if can_print %}
+<script src="/static/js/clodop_loader.js?v=20260812"></script>
+<script src="/static/js/waybill_print_preview.js?v=20261222-printer-paper"></script>
+<script src="/static/js/platform_label_print.js?v=20270102-labels"></script>
+{% endif %}
+{% endblock %}
+
+{% block page_actions %}
+<button class="primary-btn customer-service-icon-btn" type="submit" form="label-lookup" data-label-query>
+  <i data-feather="search" aria-hidden="true"></i><span>查询</span>
+</button>
+{% endblock %}
+
+{% block content %}
+<section class="customer-service-page label-desk" data-label-desk>
+  <section class="customer-service-toolbar">
+    <form class="customer-service-filter-form label-search" id="label-lookup" novalidate>
+      <label class="customer-service-field">
+        <span>运单号</span>
+        <input type="search" data-label-number placeholder="扫码或输入单号" autocomplete="off"
+               spellcheck="false" autocapitalize="off" enterkeyhint="search" aria-describedby="label-search-hint">
+      </label>
+      <button class="ghost-btn" type="button" data-label-next>
+        <i data-feather="rotate-ccw" aria-hidden="true"></i>下一票
+      </button>
+      <p class="section-note" id="label-search-hint">支持平台主单号或博益单号，回车查询。</p>
+    </form>
+  </section>
+
+  <section class="customer-service-list-panel" aria-labelledby="label-title">
+    <div class="customer-service-list-head">
+      <div>
+        <h2 class="section-title" id="label-title" tabindex="-1">运单信息</h2>
+        <p class="section-note" role="status" data-label-status>等待查询</p>
+      </div>
+      <span class="customer-service-badge" data-label-match hidden>已匹配 <strong>1</strong> 票</span>
+    </div>
+    <div data-label-loading hidden></div>
+    <div class="label-content" data-label-result hidden>
+      <table class="customer-service-table label-table" aria-label="已匹配的平台运单">
+        <thead>
+          <tr>
+            <th scope="col">平台</th><th scope="col">平台单号</th><th scope="col">开单日期</th>
+            <th scope="col">到站</th><th scope="col">件数</th><th scope="col">回单</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-field="平台"><span class="status" data-label-platform></span></td>
+            <td data-field="平台单号"><strong class="customer-service-strong" data-label-platform-no></strong></td>
+            <td data-field="开单日期" data-label-date></td>
+            <td data-field="到站" data-label-destination></td>
+            <td data-field="件数" data-label-quantity></td>
+            <td data-field="回单" data-label-receipt></td>
+          </tr>
+        </tbody>
+      </table>
+      {% if can_print %}
+      <div class="label-actions" role="group" aria-label="原站标签打印">
+        <button type="button" class="ghost-btn customer-service-row-btn" data-label-kind="main" hidden>
+          <i data-feather="printer" aria-hidden="true"></i><span>打印主面单</span>
+        </button>
+        <button type="button" class="ghost-btn customer-service-row-btn" data-label-kind="child" hidden>
+          <i data-feather="package" aria-hidden="true"></i><span>打印子单标签</span>
+        </button>
+        <button type="button" class="ghost-btn customer-service-row-btn" data-label-kind="receipt" hidden>
+          <i data-feather="file-text" aria-hidden="true"></i><span>打印回单标签</span>
+        </button>
+      </div>
+      {% endif %}
+    </div>
+    {% if can_print %}
+    <div class="label-original" data-label-original hidden>
+      <div class="customer-service-field">
+        <span>平台单号</span>
+        <strong data-label-original-number></strong>
+      </div>
+      <label class="customer-service-field">
+        <span>原站</span>
+        <select data-label-origin aria-label="选择原站"></select>
+      </label>
+      <button class="ghost-btn customer-service-row-btn" type="button" data-label-open>
+        <i data-feather="external-link" aria-hidden="true"></i><span>打开原站打印</span>
+      </button>
+    </div>
+    <div class="section-note label-help">
+      <span>原站标签需使用原页助手 0.4.14。</span>
+      <a href="/ocr/browser-extension.zip" download>下载原页助手</a>
+    </div>
+    {% else %}
+    <p class="section-note label-readonly">当前账号仅可查询，打印需要运单录入的操作权限。</p>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/electronic_labels.js?v=20270102-labels"></script>
+{% endblock %}

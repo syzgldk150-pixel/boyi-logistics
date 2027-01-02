@@ -303,12 +303,51 @@
       if (!reviewQueue.length) return;
       focusOn(reviewQueue[reviewIndex++ % reviewQueue.length], "center");
     });
+    let openingLabel = false;
+    const openIssuedLabel = async (view, kind) => {
+      const receipt = view.receipt;
+      if (openingLabel || current !== view || blocked || !receipt || view.phase !== "issued" || !view.manual_id) return;
+      openingLabel = true;
+      const report = (text, error) => {
+        if (current === view) note(text, error);
+      };
+      report("正在核对原站运单…");
+      try {
+        if (!window.BoyiPlatformLabel?.openForWaybill) throw new Error("打印组件未加载，请刷新页面。");
+        await window.BoyiPlatformLabel.openForWaybill({
+          id: view.manual_id, source: "manual", queryNumber: view.manual_number, issued: true,
+          platform: receipt.platform, number: receipt.number, kind,
+        }, report);
+      } catch (error) {
+        report((error.message || "未能打开标签。") + " 请核对原单，勿重复开单。", true);
+      } finally {
+        openingLabel = false;
+      }
+    };
+    const addLabelActions = view => {
+      const platform = view.receipt.platform;
+      if (view.phase !== "issued" || !view.manual_id || !Object.hasOwn(carriers, platform)) return;
+      if (platform === "best") {
+        decision.append(button("百世运单补打", () => openIssuedLabel(view, "main")));
+      } else {
+        decision.append(button("打印子单标签", () => openIssuedLabel(view, "child"), true),
+          button("打印原站主面单", () => openIssuedLabel(view, "main")));
+        if (view.fields.receipt_required) {
+          decision.append(button("打印回单标签", () => openIssuedLabel(view, "receipt")));
+        }
+      }
+      const download = node("a", "order-caption", "下载原页助手");
+      download.href = "/ocr/browser-extension.zip";
+      download.download = "";
+      decision.append(download);
+    };
     const showDecision = view => {
       const picked = (view.providers || []).flatMap(p => p.offers).find(o => o.id === view.selected);
       if (view.receipt) {
         const r = view.receipt;
         decision.append(node("strong", "", carriers[r.platform] + " · " + r.number),
           node("span", "", "平台系统价 " + money(r.system_price)));
+        addLabelActions(view);
       } else if (picked) {
         decision.append(node("strong", "", "已选 " + carriers[picked.platform] + " · " + money(picked.amount)),
           node("div", "", [offerTitle(picked), picked.delivery, picked.site].filter(Boolean).join(" · ")));
@@ -617,7 +656,13 @@
           if (!view.manual_id) throw new Error("博益单未核实，请先刷新。");
         }
         display(view, action === "recognize");
-        if (view.preview_id || (action === "save_boyi" && printRequested())) await preview(view.manual_id);
+        if (action === "save_boyi" && printRequested()) await preview(view.manual_id);
+        if (view.preview_id && view.preview_id === view.manual_id && view.phase === "issued" && view.receipt &&
+            ["confirm", "reconcile"].includes(action)) {
+          const accepted = await window.boyiAsk("平台已出单，是否打开原站核对并打印标签？",
+            { ok: "打开原站", cancel: "暂不打印" });
+          if (accepted) await openIssuedLabel(view, view.receipt.platform === "best" ? "main" : "child");
+        }
         if (action === "recognize") {
           note(view.message, view.recognition?.status === "failed");
           if (view.recognition?.status === "done" && !validateQuoteRequest(read())) pending = true;

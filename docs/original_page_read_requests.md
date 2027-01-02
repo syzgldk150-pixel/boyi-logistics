@@ -113,3 +113,11 @@ Agent 的旧 TMS 返回可能使用 HTTP 200、"ok: false" 与字符串错误。
 原页入口和登录回跳可参考 `console/tests/test_original_page_lifecycle.py`、`console/tests/test_best_entry_embed.py` 和 `console/tests/test_yunda_entry.py`。已有调用标识、冲突提示和状态追踪见 `console/tests/test_automation_submission.py`、`console/tests/test_automation_run_controls.py`。
 
 按[标准 ECS 发布流程](../agent/deploy/publish_to_ecs.md)核对修改范围。发布浏览器扩展源码与下载入口后，各浏览器仍需安装或更新。融辉可能按原站偏好在打开录单页时申请单号，只读验收不得打开或刷新该页。真实业务写入须有对应授权，并沿用正常入口、目标确认与写后核验。回滚时保留新增业务数据。
+
+## 电子标签打印核对（2027-01-02）
+
+核对范围为已登录调试浏览器中三票指定样例、原页面查询与选择控件。未真实打印、未回写打印次数、未领号或开单。打印指令只在本人核对后由原站发出。不得将读到主单或勾选成功视为已经打印。
+
+- 融辉独立 `/module/index` 的 MiniUI `mainTabs` 通过“运单管理”菜单打开 `/widget/home`。电子标签页初始为 `findPageByCallId`，按 `CODE_TYPE=BILL_CODE`、`searchOrderInput` 查询后改用 `findAllByCallId` 的 `FIDN_FACE_SINGLE_PRINT`。核对唯一主单、子单清单与件数，选中后由原页处理范围、分拨扫描限制和打印次数。回单打印使用 `findPageByCallId` 的 `FIDN_FACE_SINGLE_PRINT_RETURN`，须有回单号。样例回单查询无记录，未验证有回单时出纸。独立打印不打开融辉录单页。
+- 韵达 INMS 批量打印主子单页使用 POST `business/waybill/batch_print/list.html`，字段 `LogisticsId[]`、`page`、`rows`。核对 `total` 和 `rows` 唯一匹配，主单使用 `Logistics_Id`，内部记录为 `Id`。原站录单脚本的 `active.tip` 按主单打开 `printer/sub/tip.html` 的子单选取页，样例已验证可选多件。`active.returnLabel` 使用内部记录号打开回单标签窗口，未验证回单实打。助手不调用 `printData`、打印日志或任何单号分配动作。
+- 百世 V5 历史单由“运单补打”页 `/baseService/others/printSupplement` 查询。核实可见运单号输入框、唯一查询按钮、列表精确匹配且原站选中、打印标签可用。由本人在原站选主单、子单、主子单或标签。录入页的上传并打印涉及创建运单，不能用作补打入口。

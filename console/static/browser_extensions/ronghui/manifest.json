@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "博益原页助手",
-  "version": "0.4.13",
-  "description": "适配韵达、融辉和百世原页，登录后返回博益录单。无账号隔离，不收集登录信息。",
+  "version": "0.4.14",
+  "description": "适配韵达、融辉和百世原页，支持录单登录和独立标签打印核对。无账号隔离，不收集登录信息。",
   "permissions": [
     "declarativeNetRequestWithHostAccess",
     "cookies",
@@ -21,6 +21,31 @@
     "service_worker": "background.js"
   },
   "content_scripts": [
+    {
+      "matches": ["https://boyi.homes/*", "https://100.107.181.3:8443/*"],
+      "js": ["label-host.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://tms.ronghuiwl.com/module/index*",
+        "https://kyinms.yunda56.com/ky_inms/public/index.php/business/waybill/entry/indexNew.html*",
+        "https://v5.800best.com/baseService/others/printSupplement*"
+      ],
+      "js": ["label-native.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://tms.ronghuiwl.com/module/index*",
+        "https://kyinms.yunda56.com/ky_inms/public/index.php/business/waybill/entry/indexNew.html*",
+        "https://v5.800best.com/baseService/others/printSupplement*"
+      ],
+      "js": ["label-receiver.js"],
+      "run_at": "document_start"
+    },
     {
       "matches": ["https://v5.800best.com/baseService/transOrder/networkProductOrder*"],
       "js": ["best-storage.js"],

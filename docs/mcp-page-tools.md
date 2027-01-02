@@ -4,7 +4,7 @@ type: 维护清单
 status: active
 authority: canonical
 owner: repository
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 # 后台页面与 MCP 工具对照
@@ -82,6 +82,8 @@ updated: 2026-12-31
 | 方法 | 示例路径 | MCP 工具 | 动作 | 入口权限 | 类型 |
 | --- | --- | --- | --- | --- | --- |
 | POST | `/line-camera/signal` | `page.post.line_camera_signal` | - | 相机配对 | 受控 |
+| GET | `/electronic-labels` | `page.get.electronic_labels` | - | business.query:view | 读 |
+| GET | `/electronic-labels/lookup` | `page.get.electronic_labels` | - | business.query:view | 读 |
 | GET | `/line-waybills` | `page.get.line_waybills` | - | line_waybills:view | 读 |
 | POST | `/line-waybills/archive` | `page.post.line_waybills_write` | - | line_waybills:operate | 受控 |
 | POST | `/line-waybills/camera` | `page.post.line_waybills_write` | - | line_waybills:operate | 受控 |

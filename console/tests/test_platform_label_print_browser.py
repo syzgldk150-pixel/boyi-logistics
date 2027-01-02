@@ -7,7 +7,7 @@ from console.tests.test_manual_saved_print_flow import ORIGIN, app as app, brows
 from console.tests.test_spec_20261113_browser import serve_static
 from console.tests.test_waybill_photos_browser import render_signed
 
-LABEL = {"platform": "yunda", "platform_name": "韵达", "waybill_no": "900000001", "calls": [
+LABEL = {"print_ref": "a" * 64, "platform": "yunda", "platform_name": "韵达", "waybill_no": "900000001", "calls": [
     ["PRINT_INITA", [1, -4, 280, 351, "主单打印"]],
     ["SET_PRINT_PAGESIZE", [1, 740, 930, ""]],
     ["ADD_PRINT_TEXT", [14, 63, 137, 20, "900000001"]],
@@ -84,7 +84,7 @@ def _check_printed(page, logs):
     assert [call[0] for call in calls] == ["PRINT_INITA", "SET_PRINT_PAGESIZE", "ADD_PRINT_TEXT", "SET_PRINT_STYLEA", "PREVIEW"]
     assert calls[2] == ["ADD_PRINT_TEXT", [14, 63, 137, 20, "900000001"]]
     assert len(logs) == 1 and logs[0]["query"] == "source=yunda"
-    assert logs[0]["body"] == {"request_id": logs[0]["uuid"]}
+    assert logs[0]["body"] == {"request_id": logs[0]["uuid"], "print_ref": LABEL["print_ref"]}
 
 
 def test_closed_preview_without_printing_records_nothing(app, browser):
@@ -131,3 +131,73 @@ def test_linked_boyi_waybill_offers_both_labels(app):
     assert render({**base, "linked_platform": "best", "linked_waybill_no": "B1"}) == [
         ("/waybills/41/print-data?source=manual", "打印")]
     assert render(base) == [("/waybills/41/print-data?source=manual", "打印")]
+
+
+def test_label_desk_rechecks_the_shipment_before_preview_and_handoff(browser):
+    from console.tests.test_manual_saved_print_flow import CONSOLE_DIR
+
+    with browser.new_context() as context:
+        context.add_init_script(LODOP_MOCK)
+        page = context.new_page()
+        page.set_default_timeout(4000)
+        data = {"ok": True, "can_print": True, "waybill": None, "original": {
+            "query_number": "BY00041", "number": "TEST-BEST-1", "manual_id": 41, "platforms": ["best"]}}
+        logs = []
+
+        def serve(route):
+            req = route.request
+            url = urlparse(req.url)
+            if req.method != "GET":
+                logs.append(url.path)
+                return route.abort()
+            if url.path == "/electronic-labels":
+                return route.fulfill(body="<html></html>", content_type="text/html")
+            if url.path == "/electronic-labels/lookup" and url.query == "number=BY00041":
+                return route.fulfill(json=data)
+            if url.path == "/waybills/41/print-data" and url.query == "source=manual":
+                return route.fulfill(json={"ok": True, "platform_label": LABEL})
+            return route.abort()
+
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/electronic-labels")
+        page.add_script_tag(path=str(CONSOLE_DIR / "static/js/platform_label_print.js"))
+        page.evaluate("""() => {
+          window.jobs = [];
+          window.__printedCount = 0;
+          addEventListener('message', e => {
+            if (e.data?.type !== 'boyi:original-label') return;
+            jobs.push(e.data);
+            postMessage({type:'boyi:original-label-result',ok:true,requestId:e.data.requestId},location.origin);
+          });
+        }""")
+
+        def attempt(**target):
+            return page.evaluate("""async target => {
+              try {
+                await BoyiPlatformLabel.openForWaybill(target, msg => window.report = msg);
+                return 'ok';
+              } catch (error) { return error.message; }
+            }""", {"id": 41, "source": "manual", "queryNumber": "BY00041", "originalOnly": True,
+                   "platform": "best", "number": "TEST-BEST-1", **target})
+
+        assert "已变化" in attempt(number="STALE")
+        assert "已变化" in attempt(id=42)
+        data["can_print"] = False
+        assert "权限" in attempt()
+        data["can_print"] = True
+        assert not page.evaluate("jobs.length")
+        assert attempt() == "ok"
+        assert page.evaluate("jobs.length") == 1
+        data.update(waybill={"id": 41, "source": "manual", "waybill_no": "BY00041", "platform": "yunda",
+                             "platform_no": "900000001", "label_types": ["main", "child"], "receipt_required": False})
+        assert "已变化" in attempt(platform="yunda", number="900000001", kind="receipt", originalOnly=False)
+        assert page.evaluate("jobs.length") == 1
+        assert "已变化" in attempt(platform="yunda", number="900000002", originalOnly=False)
+        data["can_print"] = False
+        assert "权限" in attempt(platform="yunda", number="900000001", originalOnly=False)
+        assert not page.evaluate("__lodopCalls.length")
+        data["can_print"] = True
+        assert attempt(platform="yunda", number="900000001", originalOnly=False) == "ok"
+        page.wait_for_function("window.report?.includes('未打印')")
+        assert page.evaluate("__lodopCalls.at(-1)[0]") == "PREVIEW"
+        assert not logs

@@ -126,6 +126,11 @@ def _extension_download(app, handler):
     return serve_ronghui_extension_package(app, handler)
 
 
+def _electronic_labels(app, handler, path, query):
+    from console.services.electronic_labels import dispatch
+    return dispatch(app, handler, path, query)
+
+
 def _line_waybills(app, handler, path, query):
     from console.services.line_waybills import dispatch
     return dispatch(app, handler, path, query, write=False)
@@ -244,6 +249,7 @@ class Get:
     extension_download = PageTool("get", _extension_download)
     order_prefill_download = PageTool("get", _order_prefill_download)
     line_waybills = PageTool("get", _line_waybills, "path", "query")
+    electronic_labels = PageTool("get", _electronic_labels, "path", "query")
     finance_pickups = PageTool("get", _finance_pickups, "path", "query")
     finance_workbench = PageTool("get", _finance_workbench, "path", "query")
 

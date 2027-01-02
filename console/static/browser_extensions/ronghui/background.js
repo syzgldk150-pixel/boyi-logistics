@@ -112,6 +112,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true;
 });
 chrome.tabs.onRemoved.addListener(async tabId => {
+  labelTabs.delete(tabId);
   await ready;
   activeTabs.delete(tabId);
   bestTabs.delete(tabId);
@@ -130,6 +131,84 @@ const ORIGINAL_ENTRIES = {
   best: 'https://v5.800best.com/baseService/transOrder/networkProductOrder',
   yunda: 'https://kyinms.yunda56.com/ky_inms/public/index.php/business/waybill/entry/indexNew.html?page=tab&p=nil'
 };
+// A label request is independent of the embedded entry and login tabs. No
+// number, callback URL or correlation parameter is placed in the carrier URL.
+const LABEL_ENTRIES = {
+  ronghui: ORIGINAL_ENTRIES.ronghui,
+  yunda: ORIGINAL_ENTRIES.yunda,
+  best: 'https://v5.800best.com/baseService/others/printSupplement'
+};
+const labelTTL = 20000;
+const recentLabels = new Map();
+const labelTabs = new Map();
+const blankTabs = new Map();
+
+async function openLabel(message, sender) {
+  const {platform, kind, number, requestId} = message;
+  const source = new URL(sender.url);
+  // Chrome retains the content script's initial sender.url across pushState.
+  // The top tab's URL is the current Console route, supplied by the browser.
+  const top = new URL(sender.tab.url);
+  const route = sender.frameId === 0 ? top.pathname : source.pathname;
+  if (Object.keys(message).length !== 5 || !BOYI_ORIGINS.includes(source.origin) ||
+      top.origin !== source.origin || !Number.isInteger(sender.tab.id) ||
+      !(route === '/ocr/boyi/frame' || (sender.frameId === 0 && route === '/electronic-labels')) ||
+      typeof requestId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId) ||
+      typeof number !== 'string' || !/^[A-Za-z0-9-]{4,40}$/.test(number) ||
+      typeof platform !== 'string' || !Object.hasOwn(LABEL_ENTRIES, platform) ||
+      !(platform === 'best' ? kind === 'main' : ['child', 'receipt'].includes(kind))) return {ok:false};
+  const now = Date.now();
+  for (const [id, expiry] of recentLabels) if (expiry <= now) recentLabels.delete(id);
+  if (recentLabels.has(requestId)) return {ok:false};
+  const expires = now + labelTTL;
+  recentLabels.set(requestId, expires);
+  const tab = await chrome.tabs.create({url:'about:blank'});
+  // Wait for the blank document to finish before arming the one navigation.
+  if (tab.status !== 'complete') {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { blankTabs.delete(tab.id); reject(new Error('tab')); }, 3000);
+      blankTabs.set(tab.id, () => { clearTimeout(timeout); resolve(); });
+    });
+  }
+  // Never persist label data. Closing the tab or losing this worker cancels the hand-off.
+  labelTabs.set(tab.id, {platform, number, kind, expires});
+  setTimeout(() => labelTabs.delete(tab.id), labelTTL);
+  try {
+    await chrome.tabs.update(tab.id, {url:LABEL_ENTRIES[platform]});
+  } catch (error) {
+    labelTabs.delete(tab.id);
+    throw error;
+  }
+  return {ok:true};
+}
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.type === 'open-original-label') {
+    openLabel(message, sender).then(reply, () => reply({ok:false}));
+    return true;
+  }
+  if (message?.type !== 'claim-original-label') return;
+  if (sender.frameId !== 0 || !sender.documentId) { reply(null); return; }
+  const id = sender.tab?.id;
+  // Consume before replying, without awaiting anything between lookup and removal.
+  const task = labelTabs.get(id);
+  labelTabs.delete(id);
+  reply(task && sender.url === LABEL_ENTRIES[task.platform] && Date.now() < task.expires ? task : null);
+});
+
+// An initial load finishing without a receiver (for example SSO) consumes
+// the opportunity. Signing in and revisiting a target never resumes a job.
+chrome.tabs.onUpdated?.addListener((id, changes) => {
+  if (changes.status !== 'complete') return;
+  const blankReady = blankTabs.get(id);
+  if (blankReady) {
+    blankTabs.delete(id);
+    blankReady();
+    return;
+  }
+  labelTabs.delete(id);
+});
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!['open-original-login', 'original-login-ready'].includes(message?.type)) return;
   const provider = message.provider;

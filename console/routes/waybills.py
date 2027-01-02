@@ -15,6 +15,9 @@ def handle_get(app: Any, handler: Any, path: str, _raw_path: str, query: dict[st
     if path == "/line-waybills" or path.startswith("/line-waybills/"):
         Get.line_waybills(app, handler, path, query)
         return True
+    if path in {"/electronic-labels", "/electronic-labels/lookup"}:
+        Get.electronic_labels(app, handler, path, query)
+        return True
     if path == "/dispatch":
         Get.render_dispatch(app, handler, query)
         return True

@@ -104,6 +104,8 @@ def console_permission(method: str, path: str) -> str:
         return _level("receipt.share", read)  # customer share links expose customer data outside the company
     if _under(path, "/tracking") or _under(path, "/receipts"):
         return "customer_service:operate" if path.endswith("/audit") else "business.query:view"
+    if read and path in {"/electronic-labels", "/electronic-labels/lookup"}:
+        return "business.query:view"
     if path == "/waybills/quote-options":
         return "waybill.write:view"  # price comparison on the entry page
     if _under(path, "/waybills"):
