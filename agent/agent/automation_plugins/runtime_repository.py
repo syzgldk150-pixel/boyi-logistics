@@ -375,6 +375,11 @@ class MySQLAutomationPluginCatalogRepositoryAdapter:
             return self._project_from_row(uow.automation_plugins, row,
                 version_cache=catalog_version_cache(self._orchestration), catalog_rows=rows) if row else None
 
+    def get_unique_enabled_instance(self, plugin_id: str) -> PluginInstanceRecord | None:
+        with catalog_read_transaction(self._orchestration) as uow:
+            row = uow.automation_plugins.get_unique_enabled_project(plugin_id)
+            return self._project_from_row(uow.automation_plugins, row) if row else None
+
     def list_instance_ids(self) -> Sequence[str]:
         """Read project identities without compiling persisted plugin objects."""
 

@@ -1127,6 +1127,16 @@ class AutomationPluginRepository(
             cursor.execute(f"SELECT * FROM automation_projects{where} ORDER BY automation_id")
             return _rows(cursor)
 
+    def get_unique_enabled_project(self, plugin_id: str) -> dict[str, Any] | None:
+        """Check uniqueness before decoding any instance, including a malformed second one."""
+        with self.cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM automation_projects WHERE plugin_id=%s AND enabled=1 LIMIT 2",
+                (_required_text(plugin_id, "plugin_id"),),
+            )
+            rows = _rows(cursor)
+        return rows[0] if len(rows) == 1 else None
+
     def list_project_module_ids(self, module: str) -> list[str]:
         """Filter persisted package ownership before loading runtime snapshots."""
         from shared.plugin_management import MODULE_PATHS

@@ -7,6 +7,7 @@ import re
 from uuid import uuid4
 
 from agent.automation_plugins import read_progress
+from agent.automation_plugins.errors import AutomationPluginError
 from agent.boyi_mcp import quote_read
 from agent.boyi_mcp.quote_results import parse_decimal
 from agent.waybill_order.contract import CARRIERS, OrderError
@@ -96,13 +97,10 @@ class QuotePlugin:
         self.policy = policy
 
     def _instance(self):
-        catalog = self.policy._plugin_catalog
-        with catalog.read_scope():
-            candidates = [e for e in catalog.list(include_disabled=False)
-                          if e.plugin_id == "quote_prices_v2" and e.enabled]
-        if len(candidates) != 1:
-            raise OrderError("请在自动化中启用唯一的三平台报价插件。")
-        entry = candidates[0]
+        try:
+            entry = self.policy._plugin_catalog.resolve_unique_plugin_instance("quote_prices_v2")
+        except (AutomationPluginError, ValueError) as exc:
+            raise OrderError("无法核实唯一启用的三平台报价插件，请在自动化中检查。") from exc
         if (not entry.configured or entry.runtime_model != "SERVICE_V2" or not entry.committed_generation
                 or entry.committed_generation != entry.target_generation or entry.active_version != entry.installed_version):
             raise OrderError("三平台报价实例正在切换或尚未就绪，请稍后重新查询。")

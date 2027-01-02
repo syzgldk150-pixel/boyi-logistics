@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
-from agent.automation_plugins.catalog import project_capability_from_snapshot
+from agent.automation_plugins.catalog import PluginCatalog, project_capability_from_snapshot
 from agent.automation_plugins.execution import PluginExecutionRouter
 from agent.orchestration.automation_project_policy_support import _automation_id, _entrypoint, _request_id, _trusted_context
 from agent.orchestration.automation_project_service_v2 import normalize_contribution_id, resolve_invocation_contract_id, require_active_service_v2_dispatch, validate_service_v2_event_context
@@ -72,10 +73,20 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
         validate_service_v2_event_context(context, request_id=request_id)
     direct = getattr(service, "direct_invocations", None)
     safe_id, request_id = _automation_id(automation_id), _request_id(request_id)
-    if not private:
-        require_project_access(service, actor, safe_id, entrypoint=source.value)
     from agent.automation_plugins.direct_invocation import public_invocation
-    replay = direct.repository.by_request(canonical_sha256([audit_source, actor.actor_id, f"automation.{safe_id}.run", idempotency_key or request_id])) if direct is not None else None
+    # Share the authorized catalog entry with contract compilation only for
+    # this initial read. Admission below must see any intervening change.
+    catalog = getattr(service, "_plugin_catalog", None)
+    human = not private and source in {AutomationEntrypoint.CONSOLE, AutomationEntrypoint.FEISHU}
+    read_scope = catalog.read_scope if human and isinstance(catalog, PluginCatalog) else nullcontext
+    with read_scope():
+        if not private:
+            require_project_access(service, actor, safe_id, entrypoint=source.value)
+        replay = direct.repository.by_request(canonical_sha256([
+            audit_source, actor.actor_id, f"automation.{safe_id}.run", idempotency_key or request_id,
+        ])) if direct is not None else None
+        if replay is None:
+            entry, contract = service._load_contract(safe_id)
     if replay is not None:
         if replay["request_id"] != request_id:
             raise OrchestrationError("REQUEST_ID_REUSED", "同一幂等标识不能用于不同请求")
@@ -86,7 +97,6 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
         if any(replay["arguments_json"].get(key) != value for key, value in dynamic.items()):
             raise OrchestrationError("IDEMPOTENCY_CONFLICT", "同一请求不能更换参数")
         return public_invocation(replay)
-    entry, contract = service._load_contract(safe_id)
     if entry.runtime_model != "SERVICE_V2":
         raise OrchestrationError("PROJECT_ENTRYPOINT_DISABLED", "该插件不是当前插件格式")
     if expected_automation_generation is not None and contract.automation_generation != expected_automation_generation:
@@ -195,7 +205,8 @@ def invoke_direct(service, automation_id: str, *, entrypoint, request_id, actor,
         if private:
             actor.check_access(service, entry)
         else:
-            require_project_access(service, actor, safe_id, entrypoint=source.value)
+            with read_scope():
+                require_project_access(service, actor, safe_id, entrypoint=source.value)
         current, _ = service._lock_and_compile_contract(uow, entry, expected=contract, require_enabled=True)
         current_policy = uow.automation_projects.get_policy(safe_id, for_update=True)
         if not current_policy or current_policy["version"] != policy["version"] or current_policy["mode"] != mode:

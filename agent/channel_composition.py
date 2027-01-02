@@ -10,10 +10,11 @@ from feishu.bot import (
 )
 from feishu.gateway_inbox import Inbox
 from feishu.gateway_reader import Reader
-from shared.async_work import drain_thread
 from feishu.message_handler import (
     bind_automation_project_entrypoints, bind_feishu_binding_runtime, bind_service_v2_feishu_dispatcher,
 )
+from feishu.text_delivery import warm_reply_sdk
+from shared.async_work import drain_future, drain_thread
 from wechat_bot_composition import WeChatBotRuntime
 
 
@@ -51,5 +52,7 @@ async def prepare_gateway(stack: AsyncExitStack, runtime, pool, lease) -> Reader
         return None
     reader = Reader(Inbox.configured(), pool, lease, runtime)
     await drain_thread(reader.check)
+    warmup = asyncio.create_task(drain_thread(warm_reply_sdk), name="feishu-reply-sdk-warmup")
+    stack.push_async_callback(drain_future, warmup)
     stack.push_async_callback(reader.stop)
     return reader

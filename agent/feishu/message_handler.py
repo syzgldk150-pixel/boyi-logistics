@@ -89,6 +89,8 @@ from feishu.selection_preview import (
     split_selected_lines as _split_selected_lines,
     split_text_chunks as _split_text_chunks,
 )
+from feishu.text_delivery import reply_text_sync as _reply_text_sync, send_text
+from shared.async_work import drain_future
 from shared.identity_permissions import chat_scope
 from shared.redaction import redact_text
 from shared.wechat_bot import is_wechat_actor_id
@@ -1463,11 +1465,19 @@ async def _submit_tool_command(
         },
     }
 
+    timed = tool_name == "track_waybill" and not actor_id.startswith(tuple(_CHANNEL_REPLY_SENDERS))
+    started = time.monotonic()
     if context is not None and _FEISHU_BINDING_RUNTIME is not None:
         keyword_arguments["actor"] = await asyncio.to_thread(
             _FEISHU_BINDING_RUNTIME.resolve_actor, actor_id,
         )
-    return await agent.execute_tool(tool_name, params, **keyword_arguments)
+    resolved = time.monotonic()
+    try:
+        return await agent.execute_tool(tool_name, params, **keyword_arguments)
+    finally:
+        if timed:
+            logger.info("feishu tracking | stage=lookup | actor_ms=%d | read_ms=%d",
+                        (resolved - started) * 1000, (time.monotonic() - resolved) * 1000)
 
 
 def _message_kind(text: str) -> str:
@@ -2574,17 +2584,28 @@ async def _process_and_reply(text: str, sender_id: str, chat_id: str):
             await _execute_and_reply(agent, chat_id, tool_name, params)
             return
 
-
+        lookup = None
         if tool_name == "track_waybill":
             tracking_number = str(params.get("tracking_number") or "").strip()
-            await _reply_text(
+            progress = _reply_text(
                 chat_id,
                 f"正在查询单号：{tracking_number}" if tracking_number else "正在查询单号",
                 reply_type="tool_start:track_waybill",
             )
+            if chat_id.startswith(tuple(_CHANNEL_REPLY_SENDERS)):
+                await progress
+            else:
+                # Submit the progress message first. Both tasks inherit this event's
+                # identity and delivery scope. Drain both even on failure/cancellation
+                # before sending the result or allowing the gateway to settle.
+                notice = asyncio.create_task(progress)
+                lookup = asyncio.create_task(_execute_tool_with_stale_auth_retry(agent, tool_name, params))
+                await drain_future(asyncio.gather(notice, lookup, return_exceptions=True))
+                notice.result()
 
         try:
-            result = await _execute_tool_with_stale_auth_retry(agent, tool_name, params)
+            result = lookup.result() if lookup is not None else await _execute_tool_with_stale_auth_retry(
+                agent, tool_name, params)
         except Exception as e:
             logger.error("飞书指令执行异常: tool=%s error=%s", tool_name, str(e)[:200])
             await _reply_text(chat_id, format_tool_reply(tool_name, {"success": False, "error": str(e)}))
@@ -2915,14 +2936,7 @@ async def _reply_text(
                         prefix.rstrip(":"), reply_type, len(str(text or "")))
             await sender(str(receive_id), str(text or ""))
             return
-    logger.info(
-        "feishu outbound | receive_id=%s | receive_id_type=%s | reply_type=%s | chars=%d",
-        receive_id,
-        receive_id_type,
-        reply_type,
-        len(str(text or "")),
-    )
-    await asyncio.to_thread(release_delivery.send_tracked, _reply_text_sync, receive_id, text, receive_id_type)
+    await send_text(receive_id, text, receive_id_type, reply_type=reply_type, send=_reply_text_sync)
 
 
 def _extract_text(raw_content: Any) -> str:
@@ -2944,34 +2958,6 @@ def _extract_open_or_user_id(raw_identity: Any) -> str:
     if isinstance(raw_identity, dict):
         return str(raw_identity.get("open_id") or raw_identity.get("user_id") or "").strip()
     return str(getattr(raw_identity, "open_id", "") or getattr(raw_identity, "user_id", "") or "").strip()
-
-
-def _reply_text_sync(receive_id: str, text: str, receive_id_type: str = "chat_id"):
-    """同步发送文本，供主事件循环通过 to_thread 调用。"""
-    import lark_oapi as lark
-    from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
-
-    app_id = os.getenv("FEISHU_APP_ID", "")
-    app_secret = os.getenv("FEISHU_APP_SECRET", "")
-
-    client = lark.Client.builder().app_id(app_id).app_secret(app_secret).build()
-
-    body = CreateMessageRequestBody.builder() \
-        .receive_id(receive_id) \
-        .msg_type("text") \
-        .content(json.dumps({"text": text}, ensure_ascii=False)) \
-        .build()
-
-    req = CreateMessageRequest.builder() \
-        .receive_id_type(receive_id_type) \
-        .request_body(body) \
-        .build()
-
-    resp = client.im.v1.message.create(req)
-    if not resp.success():
-        logger.error("发送消息失败: code=%s", resp.code)
-        return False
-    return True
 
 
 def _submit_to_agent_loop(coro) -> Future:

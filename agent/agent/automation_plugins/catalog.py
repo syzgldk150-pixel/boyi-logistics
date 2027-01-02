@@ -1423,12 +1423,22 @@ class PluginCatalog:
     def resolve_unique_plugin_instance(self, plugin_id: str) -> PluginCatalogEntry:
         """Fail closed for Feishu/other callers that did not bind an instance."""
 
-        matches = [entry for entry in self.list(include_disabled=False) if entry.plugin_id == plugin_id]
-        if len(matches) != 1:
-            raise PluginConflictError(
-                f"AMBIGUOUS_PROJECT: plugin_id {plugin_id} resolves to {len(matches)} enabled instances"
-            )
-        return matches[0]
+        # A display listing quarantines invalid projects. Resolving an executable
+        # instance must instead reject conflicting or unreadable candidates.
+        with self.read_scope():
+            reader = getattr(self._repository, "get_unique_enabled_instance", None)
+            if callable(reader):
+                project = reader(plugin_id)
+            else:
+                matches = [p for p in self._repository.list_instances() if p.plugin_id == plugin_id
+                           and (p.enabled if p.enabled is not None else p.state == PluginProjectState.ENABLED)]
+                project = matches[0] if len(matches) == 1 else None
+            if project is not None and project.plugin_id == plugin_id:
+                self._validate_project_identities((project.automation_id,))
+                entry = _entry_from_project(project, self._project_configuration)
+                if entry.enabled:
+                    return entry
+        raise PluginConflictError(f"AMBIGUOUS_PROJECT: plugin_id {plugin_id} requires one enabled instance")
 
     def assert_projects_installed(self, automation_ids: Sequence[str]) -> None:
         """Fail release/runtime health when a displayed project has no plugin."""

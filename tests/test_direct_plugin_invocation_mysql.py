@@ -67,6 +67,31 @@ def test_real_service_plugin_uses_invocation_foreign_key_without_legacy_rows(dir
     assert leases[0]["outcome"] == "SUCCEEDED"
 
 
+def test_initial_contract_reuses_catalog_but_admission_rechecks_access(direct_runtime, monkeypatch):
+    management, runtime, identity = direct_runtime
+    catalog = management.policy._plugin_catalog
+    get_instance = catalog._repository.get_instance
+    reads, checks = [], []
+
+    def read(automation_id):
+        reads.append(automation_id)
+        return get_instance(automation_id)
+
+    class RevokedBeforeAdmission:
+        def allows(self, actor, permission, *, read):
+            checks.append(permission)
+            return len(checks) == 1
+
+    monkeypatch.setattr(catalog._repository, "get_instance", read)
+    monkeypatch.setattr(management.policy, "identity_access", RevokedBeforeAdmission(), raising=False)
+    with pytest.raises(OrchestrationError) as denied:
+        management.policy.invoke_console(identity, request_id=str(uuid4()), actor=ACTOR)
+    assert denied.value.code == "IDENTITY_PERMISSION_DENIED"
+    assert len(checks) == 2 and checks[0] == checks[1]
+    assert reads == [identity, identity]
+    assert catalog._entry_cache() is None
+
+
 def test_write_evidence_reads_exact_invocation_and_excludes_payload(direct_runtime):
     management, runtime, identity = direct_runtime
     ids = []

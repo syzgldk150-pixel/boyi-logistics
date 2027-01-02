@@ -9,7 +9,7 @@ import requests
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.tms_runtime.account_manager import get_account_manager
 from agent.tms_runtime.errors import TMSAuthStateError
-from agent.tms_runtime.session_broker import get_session_broker
+from agent.tms_runtime.session_broker import OriginalPageReadScope, get_session_broker
 from agent.tms_runtime.scripts.r7_login_manager import R7SSOAuth
 from agent.tms_runtime.scripts.r13_login_manager import R13SSOAuth
 from agent.tms_runtime.sso_session_persistence import default_sso_state_path
@@ -79,6 +79,7 @@ class AccountHTTPTransport:
         self.system = system
         self.session = None
         self.broker = None
+        self.read_scope = None
         if system in _COOKIE_ORIGINS:
             self.origin = _COOKIE_ORIGINS[system]
             try:
@@ -173,6 +174,8 @@ class AccountHTTPTransport:
                 # serialized, generation-checked SessionBroker persistence.
                 # A nonempty hook override prevents provider hooks consuming
                 # unbounded bodies or interpreting business status codes.
+                if not write and self.read_scope is not None:
+                    options["read_scope"] = self.read_scope
                 return self.broker.request_original_page(
                     declaration["method"], self.origin + declaration["path"], timeout=25,
                     request_timeout=(5, 20), response_consumer=consume,
@@ -199,6 +202,17 @@ def account_http_request(context, arguments, manifest):
     role = next(item for item in manifest.account_roles if item["role"] == context.role)
     client = AccountHTTPTransport(system=role["allowed_systems"][0], account_id=context.account_ids[0])
     try:
+        # Only the admitted, read-only quote execution may borrow its own pool.
+        # All identity and lifetime fields come from the Host grant, never the ZIP request.
+        identity = context.write_attempt_identity
+        if (context.operation == "http.request" and context.action in {"read_json", "read_text"}
+                and context.signed_effect == context.service_effect_ceiling == "read"
+                and context.mark_write_started is None and context.on_completion is not None
+                and identity.get("plugin_id") == manifest.plugin_id == "quote_prices_v2"
+                and identity.get("invocation_id") and identity.get("lease_id")):
+            client.read_scope = OriginalPageReadScope(
+                identity["invocation_id"], identity["lease_id"], context.account_ids[0], context.on_completion,
+            )
         return client.exchange(route, arguments["body"], mark_write_started=context.mark_write_started)
     finally:
         client.close()

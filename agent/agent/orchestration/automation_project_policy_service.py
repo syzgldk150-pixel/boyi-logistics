@@ -343,7 +343,7 @@ class AutomationProjectPolicyService:
     ) -> tuple[PluginCatalogEntry, CompiledAutomationProjectContract]:
         try:
             entry = self._plugin_catalog.require(automation_id)
-            with self._repository.unit_of_work() as uow:
+            with catalog_read_transaction(self._repository) as uow:
                 rows = uow.automation_projects.list_configuration_rows(automation_id)
             return entry, self._compile_entry(entry, rows)
         except AutomationProjectContractError as exc:

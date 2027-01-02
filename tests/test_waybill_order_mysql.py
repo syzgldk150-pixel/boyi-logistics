@@ -469,6 +469,39 @@ def test_issued_price_is_read_back_not_guessed_from_previous_quote(store):
     asyncio.run(run())
 
 
+def test_one_order_read_for_an_uncontended_round_and_all_progress_events(store, monkeypatch):
+    class Streaming(Quoter):
+        async def fetch(self, caller, inputs, request_id, *, progress=None):
+            full = await super().fetch(caller, inputs, request_id)
+            for provider in reversed(full["providers"]):
+                await progress({**full, "providers": [provider]})
+            return full
+
+    async def run():
+        service = Workflow(store, Streaming(), {}, authorized, None)
+        draft = await service.run(P, {"action": "start", "fields": FIELDS}, rid())
+        reads = []
+        read = store.read
+
+        def counted(caller, key):
+            reads.append(key)
+            return read(caller, key)
+
+        monkeypatch.setattr(store, "read", counted)
+        result = await service.run(P, {"action": "quote", "id": draft["id"], "version": draft["version"],
+                                       "fields": FIELDS}, rid())
+        assert result["phase"] == "quoted" and len(result["providers"]) == 3
+        assert reads == [draft["id"]]
+        with store.cursor() as cur:
+            cur.execute("SELECT revision,action FROM waybill_order_events WHERE order_id=%s ORDER BY revision",
+                        (draft["id"],))
+            events = [(row["revision"], row["action"]) for row in cur.fetchall()]
+        assert events == list(enumerate(["create", "quote", "price_best", "price_yunda", "price_ronghui", "quoted"], 1))
+        assert result["version"] == events[-1][0]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("replace_inputs", [False, True])
 def test_choose_as_prices_arrive_and_ignore_superseded_round(store, replace_inputs):
     async def run():

@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 from hashlib import sha256
 import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
+from agent.automation_plugins.catalog import PluginCatalog
 from agent.automation_plugins.developer_v2 import build_service_v2_package
 from agent.automation_plugins.capability_proxy_v2 import build_service_v2_capability_handler_map
 from agent.automation_plugins.connector_registry import ConnectorRegistry
@@ -19,6 +22,7 @@ from agent.orchestration.models import Actor, ActorType
 from agent.waybill_order.access import Access
 from agent.waybill_order.contract import OrderError
 from agent.waybill_order.quotes import QuotePlugin
+from shared.automation_plugin_repository import AutomationPluginRepository
 from shared.identity_permissions import chat_scope
 from tests.direct_invocation_fixture import DirectFixture, direct_repository  # noqa: F401
 from tests.test_boyi_mcp_plugin_bridge import _ACCESS
@@ -26,6 +30,29 @@ from tests.test_boyi_mcp_quote_mysql import QuoteAccounts
 from tests.test_direct_plugin_invocation_mysql import ACTOR, _install
 from tests.test_quote_prices_v2_packaged import ACCOUNTS, INPUT, packaged_host
 from tests.v32_acceptance.management_fixture import ManagementFixture
+
+
+def test_unique_quote_instance_does_not_skip_a_malformed_second_candidate():
+    repository = AutomationPluginRepository.__new__(AutomationPluginRepository)
+    cursor = Mock()
+    repository.cursor = lambda: nullcontext(cursor)
+    valid = {"automation_id": "first", "plugin_id": "quote_prices_v2", "enabled": 1}
+    cursor.fetchall.side_effect = [[], [valid], [valid, {"automation_id": "second"}]]
+    assert repository.get_unique_enabled_project("quote_prices_v2") is None
+    assert repository.get_unique_enabled_project("quote_prices_v2") == valid
+    assert repository.get_unique_enabled_project("quote_prices_v2") is None
+    query, params = cursor.execute.call_args.args
+    assert "WHERE plugin_id=%s AND enabled=1 LIMIT 2" in query and params == ("quote_prices_v2",)
+
+
+@pytest.mark.parametrize("candidate", [None, ValueError("bad snapshot"), SimpleNamespace(plugin_id="other")])
+def test_quote_lookup_never_falls_back_to_display_catalog(candidate):
+    reader = Mock(side_effect=[candidate])
+    catalog = PluginCatalog(SimpleNamespace(get_unique_enabled_instance=reader))
+    quotes = QuotePlugin(SimpleNamespace(_plugin_catalog=catalog))
+    with pytest.raises(OrderError):
+        quotes._instance()
+    reader.assert_called_once_with("quote_prices_v2")
 
 
 @pytest.mark.parametrize("previous_version", ["1.0.12", "1.1.0", "1.1.1"])
@@ -82,6 +109,14 @@ def test_private_and_console_read_identical_installed_package(direct_repository,
             console = await access.console({"authenticated_by": "mysql_admin_session", "actor_id": "7", "roles": ["admin"]})
             private = await access.private("ou_fixture", "oc_fixture", source={"message_id": "om_test"})
             quotes = QuotePlugin(manager.policy)
+            # Resolve and validate the same installed instance without discovering other projects.
+            with monkeypatch.context() as scoped:
+                scoped.setattr(manager.catalog._repository, "list_instance_ids",
+                               Mock(side_effect=AssertionError("read the full catalog")))
+                scoped.setattr(manager.catalog._repository, "prefetch_catalog_instances",
+                               Mock(side_effect=AssertionError("prefetched the full catalog")))
+                selected, accounts = quotes._instance()
+                assert selected.automation_id == identity_id and accounts == ACCOUNTS
             for caller in (console, private):
                 result = await quotes.fetch(caller, INPUT, str(uuid4()))
                 assert result["accounts"] == ACCOUNTS and not result["volume_defaulted"]

@@ -145,11 +145,12 @@ class Workflow:
             state["binding"] = canonical_sha256([caller.actor.actor_id, caller.chat_id])
         return await asyncio.to_thread(self.store.create, caller, state, request_id)
 
-    async def _merge_quote(self, caller, order_id, request_id, *, partial=None, result=None, message=""):
-        # Provider responses are additive. A save, selection or replacement
-        # might have won the previous revision while an HTTP request ran.
-        for _ in range(8):
-            state = await asyncio.to_thread(self.store.read, caller, order_id)
+    async def _merge_quote(self, caller, committed, request_id, *, partial=None, result=None, message=""):
+        # The previous commit is a valid CAS base for this round. Only a
+        # concurrent save, selection or replacement requires another read.
+        for attempt in range(8):
+            state = (await asyncio.to_thread(self.store.read, caller, committed["id"])
+                     if attempt else dict(committed))
             if state.get("round") != request_id or state["phase"] != "quoting":
                 return state
             if partial:
@@ -180,7 +181,8 @@ class Workflow:
         state = await self._commit(caller, state, "quote", request_id)
 
         async def progress(partial):
-            await self._merge_quote(caller, state["id"], request_id, partial=partial)
+            nonlocal state
+            state = await self._merge_quote(caller, state, request_id, partial=partial)
 
         try:
             current = await self.quotes.fetch(caller, inputs, request_id,
@@ -190,7 +192,10 @@ class Workflow:
         except Exception as exc:
             message = str(exc) if isinstance(exc, OrderError) else "三家报价未完成，请检查插件、账号或网络后重新查询。"
             current = None
-        return await self._merge_quote(caller, state["id"], request_id, result=current, message=message)
+        if state.get("round") != request_id:
+            # A previous progress update already observed a replacement. Return its latest view.
+            return await asyncio.to_thread(self.store.read, caller, state["id"])
+        return await self._merge_quote(caller, state, request_id, result=current, message=message)
 
     async def _recognize(self, caller, state, params, request_id):
         convert = params["action"] == "convert"

@@ -1,6 +1,7 @@
 """Stable facade for TMS session profiles."""
 
 import math
+from dataclasses import dataclass, field
 
 from agent.tms_runtime.session_support import *  # noqa: F403
 from agent.tms_runtime.session_adapters import (
@@ -15,6 +16,16 @@ from agent.tms_runtime.session_best_adapter import BestSessionAdapter
 
 _BROWSER_ACTION_TIMEOUT_ENV = "TMS_BROWSER_ACTION_TIMEOUT_SECONDS"
 _DEFAULT_BROWSER_ACTION_TIMEOUT_SECONDS = 120.0
+
+
+@dataclass(frozen=True)
+class OriginalPageReadScope:
+    """Host-only ownership of a connection pool. Never contains the live session."""
+
+    invocation_id: str
+    lease_id: str
+    account_id: str
+    on_completion: Callable[[Callable[[], None]], None] = field(repr=False)
 
 
 class SessionBroker(SessionPersistenceMixin, SessionValidationMixin):
@@ -68,6 +79,7 @@ class SessionBroker(SessionPersistenceMixin, SessionValidationMixin):
         self._login_profile_path = self._state_dir / "login_profile.json"
         self._lock = threading.RLock()
         self._original_page_request_lock = threading.Lock()
+        self._read_adapters: dict[tuple[OriginalPageReadScope, int], HTTPAdapter] = {}
         self._login_operation_lock = threading.Lock()
         self._active_login_token: str | None = None
         self._state_epoch = 0
@@ -225,11 +237,33 @@ class SessionBroker(SessionPersistenceMixin, SessionValidationMixin):
     def build_requests_session_unchecked(self) -> requests.Session:
         return self.build_requests_session(validate=False)
 
+    def _borrow_read_adapter_locked(self, session: requests.Session, scope: OriginalPageReadScope) -> None:
+        # Only a connection pool survives. Keep the freshly restored headers,
+        # cookies and response hooks, even if the previous request set cookies.
+        key = (scope, self._state_epoch)
+        fresh = session.adapters["https://"]
+        previous = self._read_adapters.get(key)
+        if previous is not None:
+            session.mount("https://", previous)
+            fresh.close()
+            return
+
+        def release():
+            # The Host drains all in-flight requests before revoking the grant.
+            with self._lock:
+                adapter = self._read_adapters.pop(key, None)
+            if adapter is not None:
+                adapter.close()
+
+        scope.on_completion(release)
+        self._read_adapters[key] = fresh
+
     def request_original_page(
         self, method: str, url: str, *, timeout: float,
         deadline_monotonic: float | None = None, cancelled: threading.Event | None = None,
         response_consumer: Callable[[requests.Response], Any] | None = None,
         request_timeout: tuple[float, float] | None = None,
+        read_scope: OriginalPageReadScope | None = None,
         **kwargs: Any,
     ) -> Any:
         """Carry upstream response state across this profile's raw page requests."""
@@ -253,12 +287,16 @@ class SessionBroker(SessionPersistenceMixin, SessionValidationMixin):
         if not self._original_page_request_lock.acquire(timeout=remaining_budget()):
             raise TimeoutError("原页请求等待已超时，本次动作未发送。")
         session = None
+        borrowed = False
         try:
             with self._lock:
                 if epoch != self._state_epoch:
                     raise TMSAuthStateError("BLOCKED_LOGIN", "账号登录状态已变化，本次等待中的动作未发送。")
                 remaining_budget()
                 session = self.build_requests_session(validate=False)
+                if read_scope is not None and response_consumer is not None and url.startswith("https://"):
+                    self._borrow_read_adapter_locked(session, read_scope)
+                    borrowed = True
                 domain = urlparse(self.resolve_login_config().base_origin).hostname or ""
                 before = self._storage_cookies_from_requests_session(session, domain)
             budget = remaining_budget()
@@ -282,6 +320,9 @@ class SessionBroker(SessionPersistenceMixin, SessionValidationMixin):
             return result
         finally:
             if session is not None:
+                if borrowed:
+                    # Session.close() must not close the invocation-owned HTTPS pool.
+                    session.adapters.pop("https://", None)
                 session.close()
             self._original_page_request_lock.release()
 
