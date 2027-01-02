@@ -44,6 +44,38 @@ def test_station_specific_child_distribution():
         scan.warehouse_arrival(NEW, 5, [{}])
 
 
+def test_hub_dispatch_keeps_only_the_unloaded_children_bound_for_our_station():
+    second = NEW + "0002"
+    unload = dict(BILL_CODE=CODE, SCAN_SITE="邵阳操作场", SCAN_TYPE="卸车", SCAN_DATE="2026-12-30 08:10:00")
+    dispatch = dict(unload, SCAN_TYPE="发件", PRE_OR_NEXT_STATION=STATION, SCAN_DATE="2026-12-30 09:00:00")
+    other = dict(dispatch, BILL_CODE=second)
+    # An unsorted, duplicated track must count each child once, never borrowing the main bill's unload.
+    scans = [other, dispatch, dict(unload, BILL_CODE=NEW), unload, dispatch]
+    assert scan.warehouse_arrival(NEW, 2, scans, second) == 1
+    scans.append(dict(unload, BILL_CODE=second))
+    assert scan.warehouse_arrival(NEW, 2, scans, CODE) == 2
+    assert scan.warehouse_arrival(NEW, 2, list(reversed(scans)), second) == 2
+    moved = dict(other, SCAN_DATE="2026-12-30 09:10:00", PRE_OR_NEXT_STATION="示例其他站")
+    assert scan.warehouse_arrival(NEW, 2, [moved, *scans]) == 1
+    assert scan.warehouse_arrival(NEW, 2, [*scans, dict(moved, SCAN_TYPE="到件", SCAN_SITE=STATION)]) == 2
+
+
+def test_hub_dispatch_requires_an_exact_leg_and_unambiguous_destination():
+    unload = dict(BILL_CODE=CODE, SCAN_SITE="邵阳操作场", SCAN_TYPE="卸车", SCAN_DATE="2026-12-30 08:10:00")
+    dispatch = dict(unload, SCAN_TYPE="发件", PRE_OR_NEXT_STATION=STATION, SCAN_DATE="2026-12-30 09:00:00")
+    elsewhere = dict(dispatch, PRE_OR_NEXT_STATION="邵阳大祥站")
+    for scans in (
+        [dispatch], [unload, elsewhere], [dict(unload, SCAN_SITE="示例分拨"), dispatch],
+        [dict(unload, SCAN_TYPE="到件"), dispatch], [unload, dict(dispatch, SCAN_SITE="示例分拨")],
+        [unload, dict(elsewhere, SCAN_DATE="2026-12-30 08:30:00"), dispatch],
+        [unload, dispatch, dict(unload, SCAN_SITE="示例其他站", SCAN_DATE="2026-12-30 10:00:00")],
+    ):
+        assert scan.warehouse_arrival(NEW, 1, scans) == 0
+    for rows in ([dict(dispatch, PRE_OR_NEXT_STATION=None)], [dispatch, elsewhere], [elsewhere, dispatch]):
+        with pytest.raises(DriverError, match="下一站"):
+            scan.warehouse_arrival(NEW, 1, [unload, *rows])
+
+
 def test_live_read_checks_main_scope_and_does_not_disclose_parties_to_recheck(monkeypatch):
     s = Mock()
     monkeypatch.setattr(scan.tms, "session", lambda: (s, None))

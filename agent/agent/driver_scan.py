@@ -2,6 +2,7 @@
 
 import datetime as dt
 import re
+from collections import defaultdict
 from contextlib import closing
 
 from agent.driver_worker import transaction
@@ -11,7 +12,8 @@ from shared.async_work import drain_thread
 from shared.driver_dispatch import DriverError, STATION, ZONE, check, digest, scan_main
 from shared.finance.delivery_bills import SETTLEMENT_ACCOUNT_ID
 
-ARRIVAL_SITES = frozenset({"邵阳操作场", STATION})
+HUB = "邵阳操作场"
+ARRIVAL_SITES = frozenset({HUB, STATION})
 
 
 def _consume(factory, body):
@@ -37,12 +39,31 @@ def _consume(factory, body):
     return no, bool(row["report_id"]), row["scan_code"]
 
 
+def _arrived(latest, history):
+    if latest["scan_station"] in ARRIVAL_SITES and latest["scan_type"] in tracking.ARRIVAL_SCAN_TYPES:
+        return True
+    if latest["scan_station"] != HUB or latest["scan_type"] != "发件":
+        return False
+
+    # Only this child's own hub unload can survive the local handoff. A previous trip cannot.
+    unloaded = max((r["scan_time"] for r in history if r["scan_station"] == HUB and r["scan_type"] == "卸车"),
+                   default=None)
+    if not unloaded or unloaded >= latest["scan_time"]:
+        return False
+    destinations = {r["next_station"] for r in history if r["scan_time"] == latest["scan_time"]}
+    check(len(destinations) == 1 and "" not in destinations, "融辉子单发件下一站缺失或相互冲突，请办公室核实")
+    return all(r["scan_station"] == HUB and (r["scan_type"] != "发件" or r["next_station"] == STATION)
+               for r in history if r["scan_time"] >= unloaded)
+
+
 def warehouse_arrival(no, total, raw, code=None):
-    """The last hub in a generic track can be a different city. Count only our two unloading sites."""
+    """Count each child once, including a verified hub-to-station handoff."""
     check(all(isinstance(r, dict) and isinstance(r.get("BILL_CODE"), str) and r["BILL_CODE"].strip() for r in raw),
           "融辉扫描记录缺少单号，请办公室核实")
-    children = tracking._normalize_child_rows(raw)
-    for item in children:
+    children = []
+    history = defaultdict(list)
+    for row in raw:
+        item = tracking.normalize_child_detail_row(row)
         bill = item["child_waybill_no"]
         if bill == no or bill.startswith("H"):
             continue
@@ -54,6 +75,10 @@ def warehouse_arrival(no, total, raw, code=None):
             item["scan_time"] = moment.isoformat()
         except ValueError:
             raise DriverError("融辉子单扫描时间异常，请办公室核实") from None
+        destination = row.get("PRE_OR_NEXT_STATION")
+        item["next_station"] = destination.strip() if isinstance(destination, str) else ""
+        children.append(item)
+        history[bill].append(item)
     latest = tracking.latest_child_facts(no, children)
     check(latest is not None, "融辉子单记录不完整或相互冲突，请办公室核实")
     check(len(latest) <= total, "子单数量超过开单件数，请办公室核实")
@@ -62,8 +87,7 @@ def warehouse_arrival(no, total, raw, code=None):
         check(code in latest, "子单号与融辉整票记录不符，请核对条码")
     if not latest:
         return None
-    return sum(1 for r in latest.values()
-               if r["scan_station"] in ARRIVAL_SITES and r["scan_type"] in tracking.ARRIVAL_SCAN_TYPES)
+    return sum(_arrived(last, history[bill]) for bill, last in latest.items())
 
 
 def read_ticket(no, office, code=None):
