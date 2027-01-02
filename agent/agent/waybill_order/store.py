@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from uuid import NAMESPACE_URL, uuid5
 
 from pymysql.err import IntegrityError
@@ -9,6 +10,7 @@ from pymysql.err import IntegrityError
 from agent.waybill_order.contract import OrderError
 from shared.automation_project_authorization import canonical_sha256 as digest
 from shared.logistics_tables import waybill_table
+from shared.waybill_writer import WaybillWriter
 from shared.waybill_links import (
     MANUAL_WAYBILL_EDIT_FIELDS, manual_waybill_fingerprint, normalize_waybill_status,
     split_manual_weight_volume, stored_waybill_text, waybill_link_text,
@@ -79,6 +81,7 @@ def _bind_original(row, state):
     if not _manual_matches(row, state["fields"]):
         raise ManualConflict("开单资料与原博益手工单不一致，请核对原单。")
     state["manual_version"] = _manual_version(row)
+    state["manual_number"] = row["waybill_no"]
     state["manual_review"] = any(stored_waybill_text(row[k]).strip() not in {"", "0", "0.00", "0.0"}
                                  for k in ("insurance_amount", "cod_amount"))
 
@@ -155,14 +158,34 @@ class Orders:
                 return _decode(row)
         return state
 
-    def commit(self, caller, state, action, request_id):
+    def commit(self, caller, state, action, request_id, *, manual=None):
         candidate = {**state, "version": state["version"] + 1}
         result = candidate.get("receipt") or {}
         try:
             with self.cursor() as cur:
-                if action in {"save", "quote", "submit"} and candidate.get("manual_id"):
+                if manual is not None:
+                    if (caller.channel != "console" or action != "save_boyi" or candidate.get("manual_id")
+                            or set(manual) != set(MANUAL_WAYBILL_EDIT_FIELDS)):
+                        raise ManualConflict("本票已保存或保存资料不完整，未重复建单。")
+                    cur.execute("""SELECT revision,manual_id FROM waybill_order_sessions
+                        WHERE order_id=%s AND person_id=%s FOR UPDATE""", (candidate["id"], caller.person_id))
+                    locked = cur.fetchone()
+                    if not locked or locked["manual_id"] or locked["revision"] != state["version"]:
+                        raise OrderError(CHANGED)
+                    key, number = WaybillWriter().create_manual_in_transaction(
+                        cur, manual, "", datetime.now().isoformat(timespec="seconds"))
+                    original = _manual(cur, key)
+                    if not number or original["waybill_no"] != number:
+                        raise ManualConflict("博益单号未核实，未向平台提交。")
+                    candidate["manual_id"] = key
+                    _bind_original(original, candidate)
+                    if candidate["phase"] == "checking" and candidate["manual_review"]:
+                        raise ManualConflict("博益单含代收或保价，未向平台提交。")
+                if action == "submit" and not candidate.get("manual_id"):
+                    raise ManualConflict("尚未保存博益单，未向平台提交。")
+                if action in {"save", "quote", "submit", "estimate"} and candidate.get("manual_id"):
                     original = _manual(cur, candidate["manual_id"])
-                    if action != "submit" and caller.channel == "console":
+                    if action in {"save", "quote"} and caller.channel == "console":
                         # Only a new explicit save / price request from the original Console form
                         # can accept the latest version. Never refresh a prior confirmation.
                         _bind_original(original, candidate)
@@ -170,10 +193,10 @@ class Orders:
                           or not _manual_matches(original, candidate["fields"])):
                         raise ManualConflict("原博益单资料已修改，请从后台原单重新询价。本次未提交。")
                 cur.execute("""UPDATE waybill_order_sessions
-                    SET revision=%s,phase=%s,state_json=%s,platform=%s,platform_account=%s,platform_number=%s,
+                    SET revision=%s,phase=%s,state_json=%s,manual_id=%s,platform=%s,platform_account=%s,platform_number=%s,
                         updated_utc=UTC_TIMESTAMP(6)
                     WHERE order_id=%s AND person_id=%s AND revision=%s""",
-                    (candidate["version"], candidate["phase"], _json(candidate), result.get("platform"),
+                    (candidate["version"], candidate["phase"], _json(candidate), candidate.get("manual_id"), result.get("platform"),
                      result.get("account"), result.get("number"), candidate["id"], caller.person_id, state["version"]))
                 if cur.rowcount != 1:
                     raise OrderError(CHANGED)

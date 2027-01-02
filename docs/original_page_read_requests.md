@@ -2,7 +2,7 @@
 module: 运单录入原页
 type: 接口说明
 status: active
-updated: 2026-12-20
+updated: 2027-01-02
 ---
 
 # 原页初始化读取与已有任务追踪
@@ -54,6 +54,23 @@ updated: 2026-12-20
 同一查询编号重复、查询参数与正文冲突或正文无法解析时拒绝请求。未知写入和已退役入口继续拒绝。
 
 后续增加读取接口时，先在真实登录原页记录方法、路径、query/body 字段、响应结构及用途，再更新这份共享契约及两端测试。不得保存凭据或业务原始值。页面初始化验证不等于已验证真实保存、领号、上传、删除或打印。
+
+### 2027-01-02 韵达按件复核与百世录入页
+
+已登录韵达 `business/waybill/entry/indexNew.html` 的空白录入页中，原页费用函数从 `ItemTotalNumber` 取件数，从 `ServiceType` 取派送或自提，派送另取 `ShippingMethods`。空白运单按原页试算规则使用 `LogisticsId=0` 查价。`SettlementTotalNumber` 表示计费重量，不能代替件数。`PaymentType` 现金和 `ProductType` 标准快运使用当页选项核对，不沿用历史编码。
+
+在已登录的空白页按普通派送、一口价、100 件、1,000 公斤、4 立方米、公开地点进行一次只读核对。以下均为 `/ky_inms/public/index.php/` 下的 POST，不发送收发人姓名、电话和博益客户运费。仅在唯一可用网点下继续。
+
+| 路径 | 本次核对内容 |
+| --- | --- |
+| `joinlgs/MakeLogisticsApi/getAchieveSiteByAddress.html` | 目的网点、覆盖范围、区域及加收规则 |
+| `weight.html` | 体积、实重、产品开关参与计重 |
+| `joinlgs/MakeLogisticsApi/getInsuredAmount.html` | 普通货物和本次计费重量对应的保价区间 |
+| `price.html` | 实际件数和配送方式参与询价，`info`、`lb` 和 `data` 区分结果及费用层级。按该层级读取 `CostTotal` 或 `DotCostTotal` 及相应分项 |
+
+四个请求均成功，原页空白单号未变。核验范围止于算价，未触发 `getLogisticsNum.html` 或 `business/waybill/entry/save.html`。保留现有人工领号边界，未确认真实库存变化、正式提交或结果不明时按原请求查回。
+
+百世 `networkProductOrder` 已登录页可见草稿列表、件数、计费重量、上传服务器及上传并打印。列表上传会先核对所选记录，再走批量创建。未点击上传或创建草稿。报价接口的计费重量和系统价未证明适用于按实际件数正式提交，不得将列表选择、预打印或草稿编号视为正式运单回执。
 
 ### 韵达电子单号领号
 

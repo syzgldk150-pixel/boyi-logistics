@@ -151,7 +151,11 @@ def test_phone_scan_autofill_stable_only_once_and_manual_retake():
         assert photos(provider)[0]["image"] != photos(provider)[1]["image"]
         assert len([p for p in provider.calls if p["action"] == "start"]) == 2
         name.fill("手工修正第二票")
-        page.locator("[data-scan-shoot]").click()
+        # Changing a name now keeps the current price visible. Wait for
+        # the actual retake, not an already visible provider.
+        with page.expect_request(lambda r: r.url.endswith("/waybills/order")
+                                 and r.post_data_json["action"] == "recognize", timeout=9000):
+            page.locator("[data-scan-shoot]").click()
         page.locator('[data-carrier="yunda"]').wait_for(timeout=9000)
         assert len(photos(provider)) == 3 and name.input_value() == "手工修正第二票"
         assert all(p["action"] not in {"select", "confirm"} for p in provider.calls)

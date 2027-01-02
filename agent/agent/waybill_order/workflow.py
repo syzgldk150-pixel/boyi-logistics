@@ -3,21 +3,23 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import re
 from time import time
 from uuid import uuid4
 
 from agent.boyi_mcp import transport
 from agent.waybill_order.benchmark import compare, summarize
-from agent.waybill_order.carrier import check_price, check_receipt, request_for
+from agent.waybill_order.carrier import NotIssued, check_receipt, price_terms, request_for
 from agent.waybill_order.contract import CARRIERS, LABELS, REQUIRED, OrderError, browser_fields, clean_fields, draft_state, quote_inputs, verify_fields
-from agent.waybill_order.quotes import same_terms, selected_offer
+from agent.waybill_order.quotes import selected_offer
 from agent.waybill_order.store import CHANGED, ManualConflict
 from agent.waybill_order.text import message_fields, needs_payment_review
 from shared.automation_project_authorization import canonical_sha256
+from shared.waybill_links import split_manual_weight_volume
 
 EDITABLE = frozenset({"draft", "quoted", "selected", "inquiry", "failed"})
 LOCKED = frozenset({"submitting", "unknown", "link_pending", "issued"})
-REPRICE = "价格、加收提示或服务条件发生变化，已重新查询三家。请重新选择并确认。"
+REPRICE = "开单价或计费条件发生变化，未向平台提交。请核对新明细后重新确认。"
 UNKNOWN = "平台可能已受理。请核对原单，不能重新提交。"
 SUBMIT_TIMEOUT = 45
 BLOCKED = {
@@ -41,7 +43,7 @@ def _editable(state):
 
 
 def _fresh(state, phase, message=""):
-    return {**state, "phase": phase, "message": message, "selected": "", "quote": {}, "busy_at": time()}
+    return {**state, "final": {}, "recheck": {}, "round": "", "progress_from": 0, "phase": phase, "message": message, "selected": "", "quote": {}, "busy_at": time()}
 
 
 def _review_reason(state):
@@ -55,6 +57,14 @@ def _verify(state, offer):
     if reason := _review_reason(state):
         raise OrderError(reason)
     verify_fields(state["fields"], offer)
+
+
+def _can_recheck(state, offer):
+    fields = state["fields"]
+    return (offer["platform"] == "yunda" and state["quote"].get("can_recheck_yunda") is True
+            and not fields.get("receipt_required") and fields.get("delivery_method")
+            and fields.get("payment_method") in {"寄付", "现付"} and fields.get("destination_site")
+            and bool(re.fullmatch(r"[1-9][0-9]{0,5}", fields.get("quantity_lines", ""))))
 
 
 def _now():
@@ -74,13 +84,16 @@ class Workflow:
         result = {k: state.get(k) for k in ("id", "version", "phase", "fields", "selected", "message", "kind",
                                            "manual_id", "confirmed_at", "recognition", "changed", "financial_review")}
         result.update({k: quote[k] for k in ("at", "providers", "volume", "volume_defaulted") if k in quote})
+        result["round"] = state.get("round", "")
         result["missing"] = [LABELS[k] for k in REQUIRED if not state["fields"].get(k)]
         result["review_reason"] = _review_reason(state)
         result["from_codex"] = (state.get("origin") or {}).get("channel") == "mcp"
+        result["manual_number"] = state.get("manual_number", "")
+        result["can_estimate"] = False
         result["can_confirm"] = False
         result["prefill_platform"] = ""
         result["blocked"] = ""
-        result["editable"] = (state["phase"] in EDITABLE or (
+        result["editable"] = (state["phase"] in EDITABLE or state["phase"] == "quoting" or (
             state["phase"] in {"quoting", "checking"} and time() - state["busy_at"] > 180))
         if state.get("receipt"):
             receipt = state["receipt"]
@@ -104,8 +117,24 @@ class Workflow:
                     result["prefill_platform"] = selected["platform"]
                 if selected["platform"] not in self.carriers:
                     result["blocked"] = BLOCKED[selected["platform"]]
+                    if _can_recheck(state, selected):
+                        result["can_recheck"] = True
+                        result["blocked"] = "韵达按标准快运、正常货物、现金复核，尚未开放正式提交。"
+                        check = state.get("recheck")
+                        if check:
+                            result["recheck"] = {k: check[k] for k in (
+                                "pieces", "amount", "details", "surcharges", "site", "delivery", "chargeable_weight")}
+                    elif selected["platform"] == "yunda" and quote.get("can_recheck_yunda"):
+                        result["blocked"] = "韵达复核限单行件数、无回单的普通货物，请核对到达站、送货方式和结算方式。"
+                elif not all(state["fields"].get(k) for k in ("delivery_method", "payment_method", "destination_site")):
+                    result["blocked"] = "请先填好到达站、送货方式和结算方式。"
                 else:
-                    result["can_confirm"] = True
+                    result["can_estimate"] = True
+                    final = state.get("final")
+                    if final and final["fingerprint"] == request_for(state, selected).fingerprint:
+                        result["final"] = {k: final[k] for k in (
+                            "amount", "details", "surcharges", "site", "chargeable_weight")}
+                        result["can_confirm"] = True
         return result
 
     async def _start(self, caller, params, request_id):
@@ -116,19 +145,52 @@ class Workflow:
             state["binding"] = canonical_sha256([caller.actor.actor_id, caller.chat_id])
         return await asyncio.to_thread(self.store.create, caller, state, request_id)
 
+    async def _merge_quote(self, caller, order_id, request_id, *, partial=None, result=None, message=""):
+        # Provider responses are additive. A save, selection or replacement
+        # might have won the previous revision while an HTTP request ran.
+        for _ in range(8):
+            state = await asyncio.to_thread(self.store.read, caller, order_id)
+            if state.get("round") != request_id or state["phase"] != "quoting":
+                return state
+            if partial:
+                provider, = partial["providers"]
+                rows = {p["platform"]: p for p in state["quote"].get("providers", [])}
+                rows[provider["platform"]] = provider
+                state["quote"] = {**partial, "providers": [rows[k] for k in CARRIERS if k in rows]}
+                step = "price_" + provider["platform"]
+            else:
+                step = "quoted"
+                state.update(quote=result or {}, message=message, changed=bool(message))
+                if not any(o["id"] == state["selected"] for p in state["quote"].get("providers", [])
+                           for o in p["offers"]):
+                    state["selected"] = ""
+                state["phase"] = ("inquiry" if _is_inquiry(state) else "failed" if not result else
+                                  "selected" if state["selected"] else "quoted")
+            try:
+                return await self._commit(caller, state, step, request_id)
+            except OrderError as exc:
+                if str(exc) != CHANGED:
+                    raise
+        raise OrderError(CHANGED)
+
     async def _quote(self, caller, state, request_id, service="", *, message=""):
         inputs = quote_inputs(state["fields"], trial=_is_inquiry(state), service=service)
-        state = await self._commit(caller, _fresh(state, "quoting"), "quote", request_id)
+        state = _fresh(state, "quoting")
+        state.update(round=request_id, progress_from=state["version"] + 1, changed=False)
+        state = await self._commit(caller, state, "quote", request_id)
+
+        async def progress(partial):
+            await self._merge_quote(caller, state["id"], request_id, partial=partial)
+
         try:
-            current = await self.quotes.fetch(caller, inputs, request_id)
+            current = await self.quotes.fetch(caller, inputs, request_id,
+                                              progress=progress if caller.channel == "console" else None)
             if current["volume_defaulted"] and not _is_inquiry(state):
                 raise OrderError("开单必须核实实际体积。")
-            phase = "inquiry" if _is_inquiry(state) else "quoted"
-            state.update(quote=current, phase=phase, message=message, changed=bool(message))
         except Exception as exc:
-            failure = str(exc) if isinstance(exc, OrderError) else "三家报价未完成，请检查插件、账号或网络后重新查询。"
-            state.update(phase="inquiry" if _is_inquiry(state) else "failed", message=failure, quote={})
-        return await self._commit(caller, state, "quoted", request_id)
+            message = str(exc) if isinstance(exc, OrderError) else "三家报价未完成，请检查插件、账号或网络后重新查询。"
+            current = None
+        return await self._merge_quote(caller, state["id"], request_id, result=current, message=message)
 
     async def _recognize(self, caller, state, params, request_id):
         convert = params["action"] == "convert"
@@ -171,49 +233,110 @@ class Workflow:
             state["recognition"] = {**recognition, "status": "failed"}
         return await self._commit(caller, state, "recognized", request_id)
 
-    async def _confirm(self, caller, state, params, request_id):
+    async def _save_boyi(self, caller, state, manual, request_id, *, confirming=False):
+        if caller.channel != "console" or state.get("manual_id") or _is_inquiry(state):
+            raise OrderError("请核对本票已有的博益单，不能重复保存。")
+        if not confirming:
+            if state["phase"] != "quoting":
+                _editable(state)
+            measures = split_manual_weight_volume(manual["weight_volume"])
+            if measures is None:
+                raise OrderError("请核对本票重量和体积。")
+            fields = {k: manual[k] for k in LABELS if k in manual}
+            fields.update(weight_kg=measures[0], volume_m3=measures[1],
+                          receipt_required=manual["receipt_required"] == "1")
+            state = _fresh(state, "draft", "已保存博益单，未向平台提交。")
+            state.update(fields=clean_fields(fields))
+        # BY number allocation, full insertion, readback and draft binding are
+        # one local transaction. Its commit must return before any platform write.
+        return await asyncio.to_thread(self.store.commit, caller, state, "save_boyi", request_id, manual=manual)
+
+    async def _price(self, caller, state, params, request_id):
+        if caller.channel != "console":
+            raise OrderError("请在本人博益后台核对开单价并确认。")
         if state["phase"] != "selected" or state["selected"] != params["offer"] or _is_inquiry(state):
             raise OrderError("请在本票最新报价中选择方案后由本人确认。")
-        previous = state["quote"]
-        offer = selected_offer(previous, state["selected"])
+        offer = selected_offer(state["quote"], state["selected"])
         _verify(state, offer)
         key = offer["platform"]
-        if key not in self.carriers:
+        port = self.carriers.get(key)
+        recheck = port is None and params["action"] == "estimate" and _can_recheck(state, offer)
+        if port is None and not recheck:
             raise OrderError(BLOCKED[key])
-        port = self.carriers[key]
-        state.update(phase="checking", busy_at=time(), attempt=str(uuid4()), message="正在复核价格和加收提示。")
+        if not all(state["fields"].get(k) for k in ("delivery_method", "payment_method", "destination_site")):
+            raise OrderError("请先填好到达站、送货方式和结算方式。")
+        confirming = params["action"] == "confirm"
+        if confirming:
+            if not state.get("final"):
+                raise OrderError("请先按本票实际资料核价。")
+            if bool(state.get("manual_id")) == ("manual" in params):
+                raise OrderError("请核对本票对应的博益单或完整录入表单。")
+        state.update(phase="checking", busy_at=time(), attempt=str(uuid4()), message="正在核对所选平台开单价。")
         state = await self._commit(caller, state, "checking", request_id)
         try:
-            refreshed = await self.quotes.fetch(
-                caller, quote_inputs(state["fields"], service=offer["service"]), request_id)
-            if refreshed.get("volume_defaulted"):
-                raise OrderError("试算体积未经本人填写，不能提交。")
-            if not same_terms(previous, refreshed, offer):
-                state.update(phase="quoted", selected="", quote=refreshed, changed=True, message=REPRICE)
-                return await self._commit(caller, state, "changed", request_id)
+            await self.quotes.check(state["quote"])
+            if recheck:
+                fields = state["fields"]
+                inputs = dict(quote_inputs(fields), yunda_pieces=int(fields["quantity_lines"]),
+                              yunda_delivery=offer["delivery"])
+                check = await self.quotes.fetch(caller, inputs, request_id, original=state["quote"])
+                if check["site"] != offer["site"] or check["delivery"] != offer["delivery"]:
+                    raise OrderError("韵达网点或送货方式已变化，请重新查询三家报价。")
+                await self.authorize(caller, "estimate")
+                state.update(phase="selected", final={}, recheck=check, changed=False,
+                             message="韵达已按本票件数复核，未领号、未提交。",
+                             progress_from=state["version"] + 1)
+                return await self._commit(caller, state, "estimate", request_id)
             request = request_for(state, offer)
             estimate = await asyncio.wait_for(port.final_price(request), timeout=30)
-            if not check_price(request, estimate):
-                return await self._quote(caller, state, str(uuid4()), message=REPRICE)
-            await self.quotes.check(refreshed)
-            await self.authorize(caller, "confirm")
+            terms = price_terms(request, estimate)
+            await self.quotes.check(state["quote"])
+            await self.authorize(caller, params["action"])
+            if not confirming or state["final"] != terms:
+                state.update(phase="selected", final=terms, changed=confirming,
+                             message=REPRICE if confirming else "请核对本票开单价、计费明细和加收提示。",
+                             progress_from=state["version"] + 1)
+                return await self._commit(caller, state, "estimate", request_id)
         except Exception as exc:
-            warning = str(exc) if isinstance(exc, OrderError) else "本次最终计价或账号复核失败，未向平台提交。"
+            warning = str(exc) if isinstance(exc, OrderError) else "本次核价或账号复核失败，未向平台提交。"
             return await self._commit(caller, _fresh(state, "failed", warning), "blocked", request_id)
 
-        state.update(phase="submitting", message=UNKNOWN, confirmed_at=_now(), busy_at=time(),
-                     estimate_ref=canonical_sha256(estimate.reference), recheck_id=refreshed["invocation_id"])
-        # Commit the write boundary first. Cancellation or a process crash leaves only lookup enabled.
+        if not state.get("manual_id"):
+            state["print_after_link"] = params.get("auto_print") is True
+            try:
+                state = await self._save_boyi(caller, state, params["manual"], request_id, confirming=True)
+            except Exception:
+                # A lost commit reply must not lead to submission. The prior
+                # revision CAS cannot overwrite an already committed binding.
+                return await self._commit(caller, _fresh(state, "failed",
+                    "博益单未核实，未向平台提交。请刷新本票核对保存记录。"), "blocked", request_id)
+        if not state.get("manual_id") or not state.get("manual_number"):
+            raise OrderError("未取得正式博益单号，未向平台提交。")
+        request = request_for(state, offer)
+        try:
+            await self.authorize(caller, "confirm")
+            await self.quotes.check(state["quote"])
+        except Exception:
+            return await self._commit(caller, _fresh(state, "failed",
+                "博益单已保存，账号或权限复核未通过，未向平台提交。"), "blocked", request_id)
+        state.update(phase="submitting", changed=False, message=UNKNOWN, confirmed_at=_now(), busy_at=time(),
+                     estimate_ref=canonical_sha256(estimate.reference))
         try:
             state = await self._commit(caller, state, "submit", request_id)
         except ManualConflict as exc:
-            # The manual row was rejected under lock, before the submit event was recorded.
             state.pop("confirmed_at", None)
             return await self._commit(caller, _fresh(state, "failed", str(exc)), "blocked", request_id)
         try:
             number = await asyncio.wait_for(port.submit(request, estimate), timeout=SUBMIT_TIMEOUT)
             if not isinstance(number, str) or not number or transport._main_bill(key, number) != number:
                 raise ValueError
+        except NotIssued as exc:
+            if not exc.verified(request):
+                return await self._commit(caller, {**state, "phase": "unknown"}, "uncertain", request_id)
+            state["rejection_ref"] = canonical_sha256(exc.reference)
+            state.pop("confirmed_at", None)
+            return await self._commit(caller, _fresh(state, "failed",
+                "平台确认未出单且无待处理单号。博益单已保留，可重新询价。"), "rejected", request_id)
         except Exception:
             return await self._commit(caller, {**state, "phase": "unknown"}, "uncertain", request_id)
         state = await self._commit(caller, {**state, "reported_number": number, "phase": "unknown"},
@@ -236,7 +359,9 @@ class Workflow:
             number = state.get("reported_number")
             try:
                 found = await asyncio.wait_for(port.lookup(request, number), timeout=45)
-                receipt = check_receipt(request, found, number)
+                receipt = check_receipt(request, found, number, state["final"]["amount"])
+                if receipt["evidence"] == state["estimate_ref"]:
+                    raise OrderError("平台查回缺少独立凭证。")
             except Exception:
                 return await self._commit(caller, {**state, "phase": "unknown", "message": UNKNOWN},
                                           "unverified", request_id)
@@ -305,6 +430,23 @@ class Workflow:
             raise OrderError("图片询价须先由本人在原私聊转为开单。")
         if action in {"status", "open"}:
             return self.view(state)
+        if action in {"save", "select", "save_boyi"} and caller.channel == "console":
+            for _ in range(5):
+                # Accept drift only across automatic progress from this round,
+                # never across a second human edit, choice or new quotation.
+                floor = (state.get("progress_from") if state["phase"] in {"quoting", "quoted", "selected"}
+                         else None) or state["version"]
+                if not floor <= params["version"] <= state["version"]:
+                    raise OrderError(CHANGED)
+                try:
+                    if action == "save_boyi":
+                        return self.view(await self._save_boyi(caller, state, params["manual"], request_id))
+                    return await self._edit(caller, state, params, request_id)
+                except OrderError as exc:
+                    if str(exc) != CHANGED:
+                        raise
+                    state = await asyncio.to_thread(self.store.read, caller, params["id"])
+            raise OrderError(CHANGED)
         if params["version"] != state["version"]:
             if action == "convert" and not _is_inquiry(state):
                 return self.view(state)
@@ -323,11 +465,24 @@ class Workflow:
                 raise OrderError(CHANGED)
             return {"id": state["id"], "version": state["version"], "offer": state["selected"],
                     "platform": offer["platform"], "fields": browser_fields(state)}
-        if action == "reconcile":
-            return self.view(await self._reconcile(caller, state, request_id))
-        if action == "confirm":
-            return self.view(await self._confirm(caller, state, params, request_id))
-        _editable(state)
+        if action == "save_boyi":
+            raise OrderError("请从本人后台保存博益单。")
+        if action in {"estimate", "confirm", "reconcile"}:
+            result = (await self._reconcile(caller, state, request_id) if action == "reconcile"
+                      else await self._price(caller, state, params, request_id))
+            view = self.view(result)
+            if (caller.channel == "console" and state["phase"] != "issued" and result["phase"] == "issued"
+                    and result.get("print_after_link")):
+                view["preview_id"] = result["manual_id"]
+            return view
+        return await self._edit(caller, state, params, request_id)
+
+    async def _edit(self, caller, state, params, request_id):
+        action = params["action"]
+        streaming = state["phase"] == "quoting"
+        if not (streaming and caller.channel == "console" and action in {"select", "save"}):
+            _editable(state)
+        state["progress_from"] = state["version"] + 1
         if action == "convert" and not _is_inquiry(state):
             return self.view(state)
         if action in {"recognize", "convert"}:
@@ -351,9 +506,20 @@ class Workflow:
                                   if fields.get(k) == state["fields"].get(k)],
                     "uncertain": [k for k in recognition.get("uncertain", ()) if not fields.get(k)],
                 }
+            if fields != state["fields"] or _review_reason(state):
+                state.update(final={}, recheck={}, changed=False, message="")
+            same_price = all(fields.get(k) == state["fields"].get(k)
+                             for k in ("receiver_address", "weight_kg", "volume_m3"))
             state["fields"] = fields
             if action == "quote":
                 return self.view(await self._quote(caller, state, request_id))
+            if same_price and (streaming or state["phase"] in {"quoted", "selected"}):
+                if state["selected"]:
+                    picked = selected_offer(state["quote"], state["selected"])
+                    mode = fields.get("delivery_method", "").replace("送货", "派送")
+                    if mode and mode != picked["delivery"]:
+                        state.update(selected="", phase="quoting" if streaming else "quoted")
+                return self.view(await self._commit(caller, state, "save", request_id))
             edited = _fresh(state, "inquiry" if _is_inquiry(state) else "draft", "资料已保存，请重新查询报价。")
             edited["changed"] = False
             return self.view(await self._commit(caller, edited, "save", request_id))
@@ -372,5 +538,9 @@ class Workflow:
         offer = selected_offer(quote, params["offer"])
         if state["fields"].get("delivery_method") and state["fields"]["delivery_method"].replace("送货", "派送") != offer["delivery"]:
             raise OrderError("送货方式已变化，请修改录入资料后重新查询。")
-        state.update(selected=offer["id"], phase="selected", changed=False, message="")
+        if streaming and time() - state["busy_at"] > 180:
+            raise OrderError("本轮询价已超时，请重新查询。")
+        await self.quotes.check(quote)
+        await self.authorize(caller, "select")
+        state.update(final={}, recheck={}, selected=offer["id"], phase="quoting" if streaming else "selected", changed=False, message="")
         return self.view(await self._commit(caller, state, "select", request_id))

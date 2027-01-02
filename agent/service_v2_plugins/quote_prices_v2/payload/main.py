@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 
 PLUGIN_ID = 'quote_prices_v2'
-PLUGIN_VERSION = '1.1.1'
+PLUGIN_VERSION = '1.1.2'
 SERVICE_NAME = 'plugin.quote_prices_v2.quote@1'
 _REQUEST_FIELDS = {
     "schema_version",
@@ -55,7 +55,11 @@ def _meta(*, record_count: int) -> dict[str, object]:
 
 def _read_request() -> dict[str, object]:
     request = json.load(sys.stdin)
-    if not isinstance(request, dict) or set(request) != _REQUEST_FIELDS:
+    if not isinstance(request, dict) or set(request) - {"progress_protocol"} != _REQUEST_FIELDS:
+        raise ValueError("service request schema is invalid")
+    if "progress_protocol" in request and (
+        request["progress_protocol"] != "json-lines-v1" or request.get("entrypoint") != "console"
+    ):
         raise ValueError("service request schema is invalid")
     automation_id = os.environ.get("BOYI_AUTOMATION_ID", "")
     if (
@@ -87,8 +91,14 @@ def _read_request() -> dict[str, object]:
         from .common import quote_inputs
     else:
         from common import quote_inputs
-    quote_inputs(request.get("arguments"))
+    inputs = quote_inputs(request.get("arguments"))
+    if "yunda_pieces" in inputs and (request["entrypoint"] != "console" or "progress_protocol" in request):
+        raise ValueError("single-provider verification requires an interactive Console request")
     return request
+
+
+def _send_progress(data):
+    print(json.dumps({"progress": data}, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 
 def main() -> int:
@@ -96,7 +106,8 @@ def main() -> int:
         request = _read_request()
         from boyi_plugin_sdk import broker_call
         from action import run
-        result = run(broker_call, request["arguments"])
+        result = run(broker_call, request["arguments"],
+                     progress=_send_progress if "progress_protocol" in request else None)
     except (ValueError, json.JSONDecodeError):
         result = {
             "status": "FAILED",

@@ -28,9 +28,12 @@ from tests.test_quote_prices_v2_packaged import ACCOUNTS, INPUT, packaged_host
 from tests.v32_acceptance.management_fixture import ManagementFixture
 
 
-@pytest.mark.parametrize("previous_version", ["1.0.12", "1.1.0"])
+@pytest.mark.parametrize("previous_version", ["1.0.12", "1.1.0", "1.1.1"])
 def test_private_and_console_read_identical_installed_package(direct_repository, monkeypatch, tmp_path, previous_version):  # noqa: F811
-    packaged_host(tmp_path, monkeypatch)
+    unavailable = set()
+    _, fixtures, calls, _, _ = packaged_host(tmp_path, monkeypatch, unavailable=unavailable)
+    from tests.test_quote_yunda_v2 import SITE
+    fixtures["yunda"].replacements["yunda_address"] = {"info": 1, "data": [{**SITE, "SpecialArea": {}}]}
     upgrade = (tmp_path / "plugin.zip").read_bytes()
     root = Path(__file__).resolve().parents[1]
     folder = root / ".t" / ("orders-" + uuid4().hex[:8])
@@ -42,8 +45,12 @@ def test_private_and_console_read_identical_installed_package(direct_repository,
     legacy = json.loads(manifest.read_text(encoding="utf8"))
     new_version = legacy["version"]
     legacy["version"] = previous_version
+    for kind in ("console", "feishu"):
+        for field in ("yunda_pieces", "yunda_delivery"):
+            del legacy["contributes"][kind][0]["input_schema"]["properties"][field]
     added = {"ronghui_hall", "ronghui_yard_hall", "ronghui_town_tariff"}
-    legacy["http_requests"] = [route for route in legacy["http_requests"] if route["name"] not in added]
+    if previous_version != "1.1.1":
+        legacy["http_requests"] = [route for route in legacy["http_requests"] if route["name"] not in added]
     if previous_version == "1.0.12":
         for kind in ("console", "feishu"):
             del legacy["contributes"][kind][0]["input_schema"]["properties"]["best_service"]
@@ -106,7 +113,36 @@ def test_private_and_console_read_identical_installed_package(direct_repository,
                 assert entry().active_version == target
                 with pytest.raises(OrderError):
                     await quotes.check(previous)
-                fresh = await quotes.fetch(caller, INPUT, str(uuid4()))
+                updates = []
+
+                async def progress(snapshot):
+                    updates.extend(snapshot["providers"])
+
+                fresh = await quotes.fetch(caller, INPUT, str(uuid4()), progress=progress)
+                if caller.channel == "console":
+                    assert sorted(updates, key=lambda p: p["platform"]) == sorted(
+                        fresh["providers"], key=lambda p: p["platform"])
+                    assert fresh["can_recheck_yunda"]
+                    offset = len(calls)
+                    args = dict(INPUT, yunda_delivery="派送", yunda_pieces=100)
+                    checked = await quotes.fetch(console, args, str(uuid4()), original=fresh)
+                    assert checked["pieces"] == 100 and checked["amount"] == "12.39"
+                    assert {system for system, _, _ in calls[offset:]} == {"yunda"}
+                    with pytest.raises(OrderError):
+                        await quotes.fetch(private, args, str(uuid4()), original=fresh)
+                    with pytest.raises(OrderError):
+                        await quotes.fetch(console, args, str(uuid4()), original=previous)
+                    if previous_version == "1.1.1":
+                        unavailable.add("best")
+                        updates.clear()
+                        partial = await quotes.fetch(console, INPUT, str(uuid4()), progress=progress)
+                        unavailable.clear()
+                        progress_rows = {p["platform"]: p for p in updates}
+                        assert progress_rows == {p["platform"]: p for p in partial["providers"]}
+                        assert progress_rows["best"]["error"] and not progress_rows["best"]["offers"]
+                        assert all(progress_rows[k]["offers"] for k in ("yunda", "ronghui"))
+                else:
+                    assert not updates
                 assert fresh["binding"] != previous["binding"] and fresh["accounts"] == result["accounts"]
                 assert all(p["offers"] and p["notices"] for p in fresh["providers"])
             set_enabled(False)

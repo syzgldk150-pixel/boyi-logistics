@@ -93,6 +93,18 @@
               "type": "string",
               "minLength": 5,
               "maxLength": 64
+            },
+            "yunda_pieces": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999
+            },
+            "yunda_delivery": {
+              "type": "string",
+              "enum": [
+                "派送",
+                "自提"
+              ]
             }
           },
           "required": [
@@ -133,6 +145,18 @@
               "type": "string",
               "minLength": 5,
               "maxLength": 64
+            },
+            "yunda_pieces": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999
+            },
+            "yunda_delivery": {
+              "type": "string",
+              "enum": [
+                "派送",
+                "自提"
+              ]
             }
           },
           "required": [
@@ -180,7 +204,7 @@
     "collections": [],
     "kv": false
   },
-  "version": "1.1.1",
+  "version": "1.1.2",
   "http_requests": [
     {
       "name": "ronghui_destination_name",

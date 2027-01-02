@@ -361,12 +361,7 @@ def _surcharge_notice(match, show_all, measured):
     return {**result, "scope": "ticket", "lines": lines}
 
 
-def _quote_mode(client, page, base, request, delivery, match):
-    """The 一口价 quote for one delivery way, and the non-一口价 price as a detail line.
-
-    2026-11-17 user decision: show both, 一口价 first. The non-一口价 price is a detail, not a quote,
-    so the Console comparison (cheapest quote per way) still uses 一口价.
-    """
+def _rated_form(client, page, base, request, delivery, match):
     form = dict(base)
     form["ServiceType"] = page.option("ServiceType", delivery)
     form["ShippingMethods"] = page.option("ShippingMethods", "送货") if delivery == "派送" else ""
@@ -377,6 +372,16 @@ def _quote_mode(client, page, base, request, delivery, match):
         ratio != 0 and gross > volume * Decimal(1000000) / ratio
         and gross > page.thresholds["$HeavyMinWeight"]
     )
+    return form, gross, heavy
+
+
+def _quote_mode(client, page, base, request, delivery, match):
+    """The 一口价 quote for one delivery way, and the non-一口价 price as a detail line.
+
+    2026-11-17 user decision: show both, 一口价 first. The non-一口价 price is a detail, not a quote,
+    so the Console comparison (cheapest quote per way) still uses 一口价.
+    """
+    form, gross, heavy = _rated_form(client, page, base, request, delivery, match)
     fixed_error = None
     try:
         amount, measured = _price(client, form, request, gross, heavy=heavy, fixed=True)
@@ -397,7 +402,7 @@ def _quote_mode(client, page, base, request, delivery, match):
     return quote, f"韵达{delivery}报价选项：{options}", other_line
 
 
-def _price(client, base_form, request, gross, *, heavy, fixed):
+def _price(client, base_form, request, gross, *, heavy, fixed, breakdown=None):
     """One price with the page's product options: 一口价 ticked or not, 韵重货 when the page allows it."""
     form = dict(base_form)
     # Selecting fixed/heavy clears bulk on the page and recalculates weight.
@@ -436,13 +441,54 @@ def _price(client, base_form, request, gross, *, heavy, fixed):
     if not minimum <= money(form["InsuredAmount"]) <= maximum:
         form["InsuredAmount"] = format(minimum, "f")
     result = client.request("yunda_price", {key: value for key, value in form.items() if key not in LOCAL_ONLY})
-    return _amount(result, form), max(gross, money(weight["data"]))
+    total = _amount(result, form)
+    if breakdown is not None:
+        # Display only components actually returned at the total's own level.
+        # The carrier total is authoritative. Components need not sum to it.
+        prefix = "" if str(result["lb"]) == "2" else "Dot"
+        for key, label in _FEE_LABELS.items():
+            raw = result["data"].get(prefix + key)
+            if raw not in (None, ""):
+                breakdown.append(f"{label} ¥{money(raw):f}")
+    return total, max(gross, money(weight["data"]))
+
+
+_FEE_LABELS = {
+    "TransferCost": "中转费", "OperateCost": "操作费", "SubOrderCost": "子单费", "SendCost": "收派费",
+    "InsuredCost": "保险费", "InStationCharge": "进港服务费", "ScanCost": "韵心达服务费",
+    "UnloadFreight": "卸车服务费", "UpstairsCost": "上楼费", "TownSendCost": "乡镇派费",
+    "HeavyGoodsCost": "重货服务费",
+}
+
+
+def _recheck(client, page, base, request):
+    # One blank waybill. No manual freight, recipient identity, phone or bill number.
+    if (base["ProductType"] != page.option("ProductType", "标准快运")
+            or base["PaymentType"] != page.option("PaymentType", "现金")
+            or base["IsCod"] == "1" or base["DeliversReturn"] == "1"):
+        raise QuoteError("韵达原页不符合普通现付、无回单的复核条件")
+    delivery = request["yunda_delivery"]
+    match, breakdown = {}, []
+    form, gross, heavy = _rated_form(client, page, base, request, delivery, match)
+    form["ItemTotalNumber"] = str(request["yunda_pieces"])
+    amount, measured = _price(client, form, request, gross, heavy=heavy, fixed=True, breakdown=breakdown)
+    notice = _surcharge_notice(match, page.show_surcharge, measured)
+    if not match["site_name"] or notice["scope"] != "ticket":
+        raise QuoteError("韵达此次网点或加收条件未能核实")
+    if match.get("notice"):
+        notice["lines"].insert(0, match["notice"])
+    row = {"label": f"韵达{delivery}（一口价）", "amount": amount, "delivery_method": delivery,
+           "site_name": match["site_name"], "chargeable_weight": _page_number(measured),
+           "pieces": request["yunda_pieces"]}
+    return {"quotes": [row], "details": breakdown, "delivery_notices": {delivery: notice}}
 
 
 def quote(client, request):
     page, base = _context(client.request("yunda_entry", text=True))
     address, completed = _full_address(client, request["address"])
     request = {**request, "address": address}
+    if "yunda_pieces" in request:
+        return _recheck(client, page, base, request)
     quotes, warnings, matches, option_details, other_prices = [], [], [], [], []
     for delivery in ("自提", "派送"):
         match = {}

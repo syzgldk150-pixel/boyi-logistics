@@ -24,7 +24,7 @@ EXPECTED = ["测试甲", "13900000000", "示例乙", "13800000000", "示例市�
 
 
 class ThreeQuotes(Quoter):
-    async def fetch(self, caller, inputs, request_id):
+    async def fetch(self, caller, inputs, request_id, *, progress=None):
         result = await super().fetch(caller, inputs, request_id)
         assert inputs == {"address": EXPECTED[4], "weight": 30, "volume": 0.12}
         rows = {

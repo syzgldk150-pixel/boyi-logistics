@@ -2,18 +2,18 @@
 module: 三平台报价
 type: 维护手册
 status: active
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 # 三平台报价
 
-`quote_prices_v2` 1.1.1 是独立 Service V2 插件。融辉、韵达、百世的地址解析、产品选择与金额计算全部在 ZIP 内；Host 仅提供账号绑定、已保存登录态、受声明约束的只读 HTTP、最小业务上下文及执行记录。系统工具目录不提供报价工具，旧报价脚本已删除。
+`quote_prices_v2` 1.1.2 是独立 Service V2 插件。融辉、韵达、百世的地址解析、产品选择与金额计算全部在 ZIP 内；Host 仅提供账号绑定、已保存登录态、受声明约束的只读 HTTP、最小业务上下文及执行记录。系统工具目录不提供报价工具，旧报价脚本已删除。
 
 ## 输入与结果
 
 飞书发送 `报价 完整省市区及详细地址，重量，体积`，也支持直接发送 `完整地址，重量，体积`。重量单位公斤，体积单位立方米，填写时须为有限正数。也支持 `完整地址，重量`：省略体积时由插件默认按 0.1 立方米计算，并在结果注明；显式零、负数或无效体积仍报错。体积还支持 `长*宽*高*件数+...`，尺寸单位厘米。韵达要求地址包含完整省、市、区，省略省份可能无法解析。
 
-每次查询分别返回融辉、韵达、百世三个结果块，自提与派送分别列出。1.0.3 同时显示本次匹配网点名称、地址、电话、派送范围和特殊区域等资料；平台未提供的必需展示项明确显示“无数据”，不能解释为“无特殊区域”。自提/派送匹配相同且资料一致时合并显示，不同时按方式分开；Console 选中报价的网点跟随该条报价。长说明在飞书分段发送，不截断。某平台或某种送货方式无有效报价时显示本次原因，其他成功结果仍保留；不得用上次金额、其他账号或默认费率填充。博益[统一开单](../../docs/unified_waybill_order.md)在收件地址、重量和实际体积填齐后查询同一项目，在侧栏分产品和方式展示，不代填运费。普通询价和飞书原图询价可以明示缺体积试算，转开单不沿用默认体积。查询只测算价格，不保存或上传运单。
+普通比价分别返回融辉、韵达、百世三个结果块，自提与派送分别列出。1.0.3 同时显示本次匹配网点名称、地址、电话、派送范围和特殊区域等资料；平台未提供的必需展示项明确显示“无数据”，不能解释为“无特殊区域”。自提/派送匹配相同且资料一致时合并显示，不同时按方式分开；Console 选中报价的网点跟随该条报价。长说明在飞书分段发送，不截断。某平台或某种送货方式无有效报价时显示本次原因，其他成功结果仍保留；不得用上次金额、其他账号或默认费率填充。博益[统一开单](../../docs/unified_waybill_order.md)在收件地址、重量和实际体积填齐后查询同一项目，在侧栏分产品和方式展示，不代填运费。普通询价和飞书原图询价可以明示缺体积试算，转开单不沿用默认体积。查询只测算价格，不保存或上传运单。
 
 | 平台 | 本次计算口径 |
 | --- | --- |
@@ -24,6 +24,12 @@ updated: 2026-12-30
 1.0.4 的韵达自提、派送分别注明本次“韵重货＋一口价”或“仅一口价（韵重货不适用）”。是否能选韵重货以当前页 `$BubbleRatio`、`$HeavyMinWeight` 为准：比率不为零，且重量严格大于 `体积 × 1000000 / 比率` 和最低重量；等于阈值时不选。计重和报价请求使用相同选项并取消大票货；若平台计重结果要求大票货、使一口价无法使用，则明确失败，不改报其他产品。
 
 1.0.5 修正融辉二级网点判断：按 2026-11-08 读取的原页“运单录入”脚本，`ENABLE_ACCOUNT_PURPOSE`、`BL_PURPOSE_SITE` 以 JavaScript 宽松相等比较——`1/0` 改用上级网点，`0/1` 提示“网点暂停派送”，`0/0` 提示“无此网点”，其他组合（含平台省略或返回 null 的字段）保留匹配网点自身编码；此前插件把字段缺失当作必要字段错误，导致部分地址无法报价。派送下属网点的 `BL_PURPOSE_SITE`/`BL_OPEN` 判断使用同一比较规则。
+
+1.1.2（2027-01-02）同一次调用内并发查询三个账号，各平台内部仍按原站要求依次请求。单个平台耗时达到 28 秒后不再发起下一次请求，已发出的请求沿用宿主超时。页面按本轮实际完成顺序显示价格或失败原因。飞书普通询价仅在整轮核验后按融辉、韵达、百世的顺序汇总。三家普通试算口径、账号角色和 29 项只读请求均未变更。
+
+后台单独复核韵达时，`quote` 的 `yunda_pieces`（整数 1 至 999999）和 `yunda_delivery`（派送或自提）必须同时提供，并填写实际体积，不得传百世服务。为了让旧实例按现有的只读升级规则一次升级和恢复历史版本，飞书声明镜像同一组可选字段。普通指令没有这些参数，插件也会在发起请求前拒绝从飞书执行单平台复核。本次只用韵达角色，按原页实际 `ItemTotalNumber`、选定的送货方式和一口价计费，复用网点、计重、保价区间及费用查询。区分原站的网点与中心金额层级，只列已返回且可识别的费用分项，不用分项推算合计。复核须匹配原报价的绑定、网点、件数、配送和本票加收范围。三家比价、韵达按件复核和开单确认分别保存，复核结果不授予提交权。
+
+后台通过受信任的调用上下文按需启用 `json-lines-v1`。每家进度独立核对执行记录、账号角色、本次读取凭证及输入。宿主只接受最多三条有界进度，最终文档仍由原验证器核实。先到的报价可选，但未完成最终核验前不能用于核价和正式提交。普通单文档调用与飞书无需读取进度。
 
 1.1.1（2026-12-30）融辉试算遇到分拨代派部时默认按分拨直送查询。按目的中心的类型向分拨或操作场查所属服务大厅，核对地址解析返回的服务范围、目的地编码、名称、网点层级和派件网点。直接匹配分拨服务大厅时也要核对服务范围。以核实后的大厅重新取派件网点资料、路由和计费重量，只出派送价，明细标注“分拨直送”。大厅不唯一、未覆盖或费用未核实时保留原因，不改用自提或代派部金额。普通网点的产品、配送方式及费用规则保持不变。
 
@@ -49,6 +55,8 @@ updated: 2026-12-30
 
 ## 安装、账号和入口
 
+1.1.2 应与支持进度输出的主程序配套升级。暂停并排空原实例后更新共享模块、Agent 和 Console，再在原项目升级 ZIP 并复核绑定与入口。恢复原启用状态后分别验证页面逐家出价和飞书汇总。历史调用保留当时的版本，当前版本请核对唯一启用实例的安装版本和运行版本。不要新建第二个实例。只部署核心不会替换已安装 ZIP。
+
 先发布支持通用多账号只读 HTTP、`account.context` 与动态输入的核心，再通过真实超级管理员的“自动化 → 安装扩展”上传 ZIP、检查权限、安装。安装默认停用；进入设置绑定三个账号角色：
 
 | 角色 | 账号系统 |
@@ -71,9 +79,9 @@ updated: 2026-12-30
 
 ```bash
 PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 PYTHONDONTWRITEBYTECODE=1 python -m pytest -q tests/test_quote_prices_v2.py tests/test_quote_ronghui_v2.py tests/test_quote_yunda_v2.py tests/test_quote_best_v2.py tests/test_quote_prices_v2_packaged.py tests/test_quote_runtime_inputs.py tests/test_quote_system_retirement.py tests/test_order_quote_notices.py tests/test_boyi_mcp_quote_read.py
-PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.service_v2_plugin package agent/service_v2_plugins/quote_prices_v2 .task_tmp/quote_prices_v2-1.1.1.zip
-PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.service_v2_plugin inspect .task_tmp/quote_prices_v2-1.1.1.zip
-PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.service_v2_plugin permissions .task_tmp/quote_prices_v2-1.1.1.zip
+PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.service_v2_plugin package agent/service_v2_plugins/quote_prices_v2 .task_tmp/quote_prices_v2-1.1.2.zip
+PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.service_v2_plugin inspect .task_tmp/quote_prices_v2-1.1.2.zip
+PYTHONPATH=agent:. PYTHON_DOTENV_DISABLED=1 python -m scripts.service_v2_plugin permissions .task_tmp/quote_prices_v2-1.1.2.zip
 ```
 
 打包前确保源码目录只有 manifest、Python 源码与声明的静态文件，不含浏览器试价生成的缓存或业务资料。ZIP 不可覆盖，重复构建使用新的输出路径。

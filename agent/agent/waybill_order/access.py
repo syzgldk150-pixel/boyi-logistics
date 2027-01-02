@@ -59,7 +59,7 @@ class Access:
         if action in {"switch", "compare", "report"} and not (caller.channel == "console" and access.super_admin):
             raise OrderError("仅后台超级管理员可切换或对比开单识别引擎。")
         if caller.channel == "feishu":
-            if not caller.chat_id or action in {"switch", "settings", "recognize", "parse_text", "prefill", "compare", "report"}:
+            if not caller.chat_id or action in {"estimate", "save_boyi", "switch", "settings", "recognize", "parse_text", "prefill", "compare", "report"}:
                 raise OrderError("请使用飞书机器人私聊中的开单卡。")
             if action == "confirm" and (not caller.message_id or access.agent_level("plugins.execute") == "review"):
                 raise OrderError("本人确认权限不足，请使用已授权的后台入口。")
@@ -80,7 +80,7 @@ class OrderTools:
         try:
             caller = await self.access.console(principal)
             data = await self.workflow.run(caller, params, request_id)
-            if self.notify and params["action"] in {"quote", "select", "confirm", "service", "reconcile"}:
+            if self.notify and data.get("phase") != "quoting" and params["action"] in {"quote", "select", "confirm", "service", "reconcile"}:
                 try:
                     await self.notify(caller, data)
                 except Exception:
@@ -94,7 +94,7 @@ class OrderTools:
 
     async def _private(self, context, params):
         caller, request_id = context
-        if caller.channel != "feishu" or "manual_id" in params or "financial_review" in params:
+        if caller.channel != "feishu" or {"manual", "manual_id", "auto_print", "financial_review"} & params.keys():
             raise OrderError("请在原会话中办理。")
         return await self.workflow.run(caller, params, request_id)
 

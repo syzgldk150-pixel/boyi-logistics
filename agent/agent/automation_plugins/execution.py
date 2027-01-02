@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping, TypeVar
 
+from agent.automation_plugins import read_progress
 from agent.automation_plugins.harness_permissions import project_read_runtime_permissions
 from agent.automation_plugins.errors import PluginExecutionError
 from agent.automation_plugins.host_capability_registry import (
@@ -1444,6 +1445,13 @@ class PluginExecutionRouter:
                 "governance": exact_governance,
             }
         )
+        progress = read_progress.consumer.get()
+        if (progress and direct_contribution and exact_governance["effect"] == "read"
+                and progress[0] == (automation_id, plugin_id, version, metadata.get("generation"),
+                                    run_binding["entrypoint"], target["contribution_id"])):
+            payload_contract["progress_protocol"] = "json-lines-v1"
+        else:
+            progress = None
         payload = canonical_json_bytes(payload_contract)
         proc: asyncio.subprocess.Process | None = None
         stdout_task: asyncio.Task[bytes] | None = None
@@ -1515,7 +1523,14 @@ class PluginExecutionRouter:
                     "error_code": "PLUGIN_SANDBOX_START_FAILED",
                     "retryable": False,
                 }
-            stdout_task = asyncio.create_task(self._read_limited(proc.stdout, MAX_PLUGIN_OUTPUT_BYTES))
+            if progress:
+                async def publish(frame):
+                    observations = self._issuer.broker_call_observations(token)
+                    await progress[1](run_binding["invocation_id"], frame, observations)
+
+                stdout_task = asyncio.create_task(read_progress.read_frames(proc.stdout, MAX_PLUGIN_OUTPUT_BYTES, publish))
+            else:
+                stdout_task = asyncio.create_task(self._read_limited(proc.stdout, MAX_PLUGIN_OUTPUT_BYTES))
             stderr_task = asyncio.create_task(self._read_limited(proc.stderr, MAX_PLUGIN_STDERR_BYTES))
             deadline = asyncio.get_running_loop().time() + timeout
             try:

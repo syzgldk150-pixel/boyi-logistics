@@ -19,7 +19,7 @@ from agent.waybill_order.workflow import Workflow
 from feishu import message_handler, order_channel
 from feishu.order_channel import OrderChannel
 from shared.identity_permissions import IdentityAccess, chat_scope
-from tests.test_waybill_order_mysql import FIELDS, Platform, Quoter, pytestmark, store  # noqa: F401
+from tests.test_waybill_order_mysql import FIELDS, Platform, Quoter, manual_form, pytestmark, store  # noqa: F401
 from tests.test_waybill_platform_link_mysql import repository  # noqa: F401
 from tests.test_waybill_source_coverage_mysql import database, manual_repository  # noqa: F401
 
@@ -95,7 +95,7 @@ class OCR:
 
 
 class Prices(Quoter):
-    async def fetch(self, caller, inputs, request_id):
+    async def fetch(self, caller, inputs, request_id, *, progress=None):
         value = await super().fetch(caller, inputs, request_id)
         value.update(volume_defaulted="volume" not in inputs, volume=str(inputs.get("volume", "0.1")))
         return value
@@ -163,7 +163,7 @@ def test_two_images_convert_original_only_once_and_no_assumed_volume(case):
         await case.click("quote", 0, form={"volume_m3": "0.1"})
         assert case.quoter.calls == 3
         await case.click("select")
-        assert case.messages.button("confirm")["offer"]
+        assert not any(b["order_action"] == "confirm" for b in buttons(case.messages.cards["om_card_0"]))
         assert case.platform.count == 0
         with case.store.cursor() as cursor:
             cursor.execute("SELECT count(*) n FROM boyi_waybills")
@@ -187,23 +187,18 @@ def test_missing_type_group_denial_doubts_private_form_and_stale_card(case):
         assert draft["fields"]["weight_kg"] == "42" and draft["fields"]["volume_m3"] == "0.1"
         await case.click("quote", form={"receipt_required": "否"})
         await case.click("select")
-        old = case.messages.button("confirm")
+        selected = case.store.read(caller, key)
+        assert selected["selected"] and selected["phase"] == "selected"
+        old = {"order_action": "confirm", "id": key, "version": selected["version"], "offer": selected["selected"]}
         for bad in (dict(sender="ou_other"), dict(chat="oc_other"), dict(original="om_forwarded")):
             with pytest.raises(OrderError):
-                await case.click("confirm", **bad)
+                await case.click("confirm", value=old, **bad)
         case.identity.current = replace(case.identity.current, active=False)
         with pytest.raises(OrderError):
-            await case.click("confirm")
+            await case.click("confirm", value=old)
         case.identity.current = replace(case.identity.current, active=True)
-        case.quoter.lines = ("按票加收提示变化",)
-        await case.click("confirm")
-        assert "按票加收提示变化" in str(case.messages.cards["om_card_0"])
         await case.click("confirm", value=old)
-        assert case.platform.count == 0
-        await case.click("select")
-        await case.click("confirm")
-        assert case.platform.count == 1
-        assert case.store.read(caller, key)["phase"] == "issued"
+        assert case.platform.count == 0 and not case.store.read(caller, key)["manual_id"]
     asyncio.run(run())
 
 
@@ -281,30 +276,23 @@ def test_native_text_entry_reopen_console_and_confirm_requires_separate_click(ca
         assert "样例甲" in str(case.messages.cards["om_card_0"])
         await case.click("quote", form={**FIELDS, "receipt_required": "否"})
         await case.click("select")
-        old_confirm = case.messages.button("confirm")
+        caller = await case.access.console(SESSION)
+        chosen = case.store.read(caller, first["id"])
+        assert not any(b["order_action"] == "confirm" for b in buttons(case.messages.cards["om_card_0"]))
         await case.message(text="确认开单")
         assert not case.platform.count
-        assert case.replies.await_args.args[1].startswith("请在本人原卡片")
         await case.message(text="开单记录")
         await case.click("open", 1)
-        with pytest.raises(OrderError):
-            await case.click("confirm", 1, value=old_confirm)
-        assert first["id"] == case.messages.button("confirm", 2)["id"]
-        case.quoter.price = "0"
-        changed = await case.tools.console({"action": "confirm", "id": first["id"],
-                                           "version": old_confirm["version"], "offer": old_confirm["offer"]},
-                                          SESSION, eid(), 120)
-        assert changed["ok"] and changed["data"]["changed"]
-        assert "已重新查询三家" in str(case.messages.cards["om_card_2"])
-        model = case.messages.button("select", 2)
-        await case.click("confirm", value=old_confirm)
-        assert case.platform.count == 0 and "¥0" in str(case.messages.cards["om_card_0"])
-        result = await case.tools.console({"action": "select", "id": model["id"], "offer": model["offer"],
-                                           "version": model["version"]}, SESSION, eid(), 120)
-        assert result["ok"] and result["data"]["can_confirm"]
+        assert case.messages.button("status", 2)["id"] == chosen["id"]
+        model = {"id": chosen["id"], "version": chosen["version"], "offer": chosen["selected"]}
+        before = await case.tools.console({"action": "confirm", **model, "manual": manual_form()}, SESSION, eid(), 120)
+        assert not before["ok"] and not case.platform.count
         case.platform.final = "0"
-        await case.click("confirm", 2)
-        assert case.platform.count == 1
+        priced = await case.tools.console({"action": "estimate", **model}, SESSION, eid(), 120)
+        assert priced["ok"] and priced["data"]["final"]["amount"] == "0" and case.platform.count == 0
+        confirmed = await case.tools.console({"action": "confirm", **model, "version": priced["data"]["version"],
+                                               "manual": manual_form()}, SESSION, eid(), 120)
+        assert confirmed["ok"] and confirmed["data"]["manual_number"] and case.platform.count == 1
         result = await case.tools.console({"action": "status", "id": model["id"]}, SESSION, eid(), 120)
         assert result["data"]["receipt"]["number"] == case.platform.number
         assert result["data"]["receipt"]["system_price"] == "0"

@@ -33,6 +33,7 @@
     el.scrollIntoView({ block, inline: "nearest" });
   };
   const money = value => "¥" + value;
+  const comparableAmount = value => String(value).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "").replace(/^0+(?=\d)/, "");
   const formatTime = value => {
     const d = new Date(value);
     return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("zh-CN", { hour12: false });
@@ -46,13 +47,13 @@
     }
     return "";
   }
-  function readFields(autoSite) {
+  function readFields() {
     const data = {};
     for (const key of fields) {
       const el = byField(key);
       if (!el) continue;
       if (el.type === "checkbox") data[key] = el.checked;
-      else if (getText(key) && !(key === "destination_site" && getText(key) === autoSite)) {
+      else if (getText(key)) {
         data[key] = getText(key);
       }
     }
@@ -113,7 +114,7 @@
         const picked = notice.selected === option.value;
         const select = button((picked ? "已选 · " : "选服务并查价 · ") + option.label,
           () => perform("service", { choice: option.value }));
-        select.disabled = picked || !view.editable;
+        select.disabled = picked || !view.editable || view.phase === "quoting";
         ticket.append(select);
       }
       section.append(ticket);
@@ -139,7 +140,7 @@
     reader.onload = () => resolve(String(reader.result).split(",")[1]);
     reader.readAsDataURL(file);
   });
-  function mount({ form, request, requestId, savedId, savedMode, savedReady, autoSite, sync, clearErrors,
+  function mount({ form, request, requestId, savedId, savedMode, savedReady, validateManual, previewSaved, sync, clearErrors,
                    resetForm, clearAddressContext }) {
     const root = form.closest("[data-manual-workbench]");
     const $ = selector => root.querySelector(selector);
@@ -173,10 +174,18 @@
     let current = null, scanner;
     let busy = false, filling = false, dirty = false, blocked = false, refreshing = false;
     let epoch = 0, timer = 0, pending = false, creation = null, heldFunds = false;
-    const read = () => readFields(autoSite());
+    const read = () => readFields();
+    const manual = () => Object.fromEntries([...fields, ...amounts, "open_date", "freight_fee", "transfer_fee"]
+      .map(key => ["field_" + key, key === "receipt_required" ? (byField(key).checked ? "1" : "0") : getText(key)]));
+    const printRequested = () => Boolean(form.querySelector("[name=auto_print]")?.checked);
+    const preview = async id => {
+      try { await previewSaved(id); }
+      catch (_) { note("已保存，打印预览未打开。请只重开预览，勿重复保存或开单。", true); }
+    };
     const review = () => heldFunds || amounts.some(key => getText(key) && !/^0+(\.0+)?$/.test(getText(key)));
     const snapshot = () => JSON.stringify([read(), review()]);
-    let last = snapshot();
+    const priceKey = data => JSON.stringify([data.receiver_address, data.weight_kg, data.volume_m3]);
+    let last = snapshot(), priced = "", flight = null;
     const ref = () => ({ id: current.id, version: current.version });
     const note = (message, error = false) => {
       flash.hidden = !message;
@@ -193,17 +202,23 @@
       || (current && !current.editable);
     const controls = () => {
       for (const op of ["save", "quote", "image"]) commands(op).disabled = Boolean(lock()) || (op === "image" && Boolean(savedId));
-      commands("text").disabled = Boolean(savedId || lock());
-      commands("camera").disabled = Boolean(savedId || !scanner || (lock() && !commands("camera").matches('[aria-expanded="true"]')));
+      commands("quote").disabled ||= Boolean(flight);
+      commands("image").disabled ||= Boolean(flight);
+      commands("text").disabled = Boolean(savedId || flight || lock());
+      commands("camera").disabled = Boolean(savedId || flight || !scanner || (lock() && !commands("camera").matches('[aria-expanded="true"]')));
       scanner?.update();
       commands("recent").disabled = busy;
-      commands("refresh").disabled = busy;
+      commands("refresh").disabled = Boolean(busy || flight);
       commands("next").hidden = Boolean(savedId) || !current;
       commands("next").disabled = busy;
       $("[data-order-foot]").hidden = !current;
       $("[data-order-reprice]").textContent = current?.providers?.length ? "重新询价" : "查询报价";
       for (const area of [results, decision]) area.inert = busy;
       panel.setAttribute("aria-busy", String(busy));
+      if (dirty) {
+        delete panel.dataset.orderPrefill;
+        for (const btn of decision.querySelectorAll("button")) btn.disabled = true;
+      }
       // Only a reference is exposed on the signed desk. The active-tab helper
       // must request the exact current selection from this session before fill.
       if (!dirty && !lock() && !savedId && !review() && current?.phase === "selected"
@@ -304,12 +319,39 @@
       if (view.review_reason && view.review_reason !== view.blocked) {
         decision.append(node("div", "order-warning", view.review_reason));
       }
-      if (view.manual_id) decision.append(node("div", "order-caption", "从已有博益单发起，出单后核对原单关联。"));
+      if (view.manual_id) {
+        decision.append(node("div", "order-caption", "博益单 " + (view.manual_number || "已保存")));
+        if (view.phase === "issued" || (!view.receipt && view.phase === "draft")) {
+          decision.append(button("重新打开博益单预览", () => preview(view.manual_id)));
+        }
+      }
       if (view.phase === "selected" && picked) {
-        decision.append(node("div", "", view.blocked || "请核对收发资料和价格。正式开单仅记录平台运单。"));
-        const submit = button("确认价格并正式开单", () => perform("confirm", { offer: picked.id }), true);
+        if (view.blocked) decision.append(node("div", "order-warning", view.blocked));
+        if (view.can_estimate || view.can_recheck) {
+          const calculate = button(view.can_recheck ? "按实际件数复核韵达" : "按本票资料核价",
+            () => perform("estimate", { offer: picked.id }));
+          calculate.disabled = dirty || blocked || review();
+          decision.append(calculate);
+        }
+        if (!dirty && (view.final || view.recheck)) {
+          const final = view.final || view.recheck;
+          const label = view.recheck ? "韵达复核价 " : "平台开单价 ";
+          if (view.recheck) {
+            decision.append(node("div", "", final.pieces + " 件 · " + final.delivery + " · " + final.site));
+          }
+          decision.append(node("strong", "order-price", label + money(final.amount)),
+            node("div", "order-caption", "计费重量 " + (final.chargeable_weight ? final.chargeable_weight + " kg" : "原站未返回")));
+          if (comparableAmount(final.amount) !== comparableAmount(picked.amount) || JSON.stringify(final.surcharges) !== JSON.stringify(picked.surcharges)) {
+            decision.append(node("div", "order-warning", "与试算价 " + money(picked.amount) + " 或加收提示有差异，请核对。"));
+          }
+          decision.append(rawLines(final.details.length ? final.details : ["原站未返回费用明细"]),
+            rawLines(final.surcharges.length ? final.surcharges : ["原站未显示本票加收提示"]),
+            node("div", "", view.recheck ? "本次只复核价格，未领号、未提交。" :
+              view.manual_id ? "将复用原博益单，仅提交所选平台。" : "确认后先保存博益单，再提交所选平台。"));
+        }
+        const submit = button("确认开平台单", () => perform("confirm", { offer: picked.id }), true);
         submit.classList.add("order-confirm");
-        submit.disabled = !view.can_confirm || dirty || blocked || review();
+        submit.disabled = !view.can_confirm || !view.final || dirty || blocked || review();
         decision.append(submit);
         if (picked.platform === view.prefill_platform && !savedId && !review()) {
           const help = node("div", "order-caption",
@@ -328,11 +370,13 @@
       decision.hidden = !decision.childElementCount;
     };
     const render = view => {
-      resetView();
+      resetView(view?.phase === "quoting" ? "查询中" : "待询价");
       showRecognition(view);
       if (!view) { status(prompt); controls(); return; }
       const missing = view.missing || [];
-      const summaryText = view.message || (view.providers?.length
+      const progress = view.phase === "quoting" ?
+        "已返回 " + (view.providers?.length || 0) + "/3 家，有报价即可选择。" : "";
+      const summaryText = view.message || progress || (view.providers?.length
         ? (missing.length ? "还需补齐" + missing.join("、") + "。" : phases[view.phase] + "，请核对报价和网点。")
         : "资料已暂存。可以从本人飞书私聊或后台继续。");
       status(summaryText, view.phase === "failed" || view.phase === "unknown", Boolean(view.changed));
@@ -393,7 +437,13 @@
         apply(view.fields, view.id !== current?.id);
         heldFunds = Boolean(view.financial_review && !amounts.some(k => getText(k)));
       }
+      if (current?.id !== view.id) flight = null;
       current = view;
+      if (!savedId) {
+        form.inert = Boolean(view.manual_id);
+        if (view.manual_number) byField("waybill_no").value = view.manual_number;
+      }
+      priced = view.providers?.length || view.phase === "quoting" ? priceKey(view.fields) : "";
       creation = null;
       dirty = false;
       blocked = false;
@@ -401,7 +451,7 @@
       render(view);
     };
     const refresh = async (quiet = false) => {
-      if (!current || busy || refreshing || (quiet && (dirty || blocked || document.hidden))) return;
+      if (!current || busy || refreshing || flight || (quiet && (dirty || blocked || document.hidden))) return;
       if (!quiet && !await confirmReplace()) return;
       const start = epoch;
       const key = current.id;
@@ -440,14 +490,63 @@
       if (blocked || savedId || current?.editable === false) return;
       const ready = !validateQuoteRequest(read());
       if (!ready && !current && !busy) return;
-      if (busy) { pending = true; return; }
+      if (busy || flight) { pending = true; return; }
       timer = window.setTimeout(() => {
         timer = 0;
-        perform(ready ? "quote" : "save", {}, true);
+        perform(ready && priced !== priceKey(read()) ? "quote" : "save", {}, true);
       }, 850);
     };
+    // The pending POST owns the round. Only signed status reads are polled.
+    // Neither a progress read nor a late final response writes into the form.
+    async function query(params, data) {
+      const run = { key: priceKey(data), id: params.id, request: requestId() };
+      flight = run;
+      priced = run.key;
+      const active = () => flight === run && current?.id === run.id && !blocked;
+      const merge = view => {
+        if (!active() || view.id !== run.id || view.version <= current.version) return;
+        if (view.round && view.round !== run.request) {
+          changedElsewhere("另一入口已更新本票，请刷新后核对。");
+          return;
+        }
+        current = view;
+        if (priceKey(read()) !== run.key) return;
+        render(view);
+      };
+      let poll;
+      const update = async () => {
+        if (!active()) return;
+        if (!busy && !document.hidden && priceKey(read()) === run.key) {
+          try {
+            const view = await api({ action: "status", id: run.id });
+            if (!busy && view.round === run.request) merge(view);
+          } catch (_) { /* The original signed POST still carries the final outcome. */ }
+        }
+        if (active()) poll = window.setTimeout(update, 420);
+      };
+      poll = window.setTimeout(update, 320);
+      try {
+        const view = await api(params, run.request);
+        while (busy && active()) await new Promise(resolve => window.setTimeout(resolve, 40));
+        if (!active()) return;
+        merge(view);
+        if (!dirty && current.phase !== "quoting" && !view.message &&
+            window.matchMedia("(max-width: 999px)").matches) note("本轮报价已返回，请查看三家报价。");
+        return current;
+      } catch (error) {
+        if (active()) changedElsewhere(error.message + " 请先刷新本票。");
+      } finally {
+        window.clearTimeout(poll);
+        if (flight === run) {
+          flight = null;
+          controls();
+          if (pending && !blocked && !flight) { pending = false; schedule(); }
+        }
+      }
+    }
     async function perform(action, extra = {}, automatic = false) {
       if (busy || blocked || (action !== "reconcile" && lock())) return;
+      if (flight && !["select", "save", "save_boyi"].includes(action)) return;
       cancelSchedule();
       const data = read();
       const validation = validateQuoteRequest(data);
@@ -457,21 +556,29 @@
         note("请先填写本票资料。", true);
         return;
       }
-      if (!["save", "quote", "recognize"].includes(action) && (!current || dirty || last !== snapshot())) {
+      const choosing = action === "select" && current && priced === priceKey(data);
+      if (!choosing && !["save", "quote", "recognize", "save_boyi"].includes(action) && (!current || dirty || last !== snapshot())) {
         changedElsewhere("资料已变动，请刷新本票并重新询价。");
         return;
       }
-      if (action === "confirm" && (!current?.can_confirm || extra.offer !== current.selected || review())) return;
+      if (action === "confirm" && (!current?.can_confirm || !current.final || extra.offer !== current.selected || review())) return;
+      if (action === "save_boyi" || (action === "confirm" && !current.manual_id)) {
+        sync();
+        if (!form.reportValidity() || !validateManual()) return;
+        extra.manual_form = manual();
+        if (action === "confirm") extra.auto_print = printRequested();
+      }
       busy = true;
       const start = ++epoch;
-      if (["quote", "service", "save", "recognize"].includes(action)) resetView(action === "save" ? "待询价" : "处理中");
+      if (["quote", "service", "recognize"].includes(action)) resetView("处理中");
       note("");
       const working = { quote: "正在查询三家系统价…", service: "正在按所选服务重新询价…",
+        estimate: current?.can_recheck ? "正在按实际件数复核韵达…" : "正在按本票资料核价…", save_boyi: "正在保存博益单…",
         save: "正在暂存开单资料…", select: "正在核对方案…", confirm: "正在复核并提交，请勿重复操作。",
         reconcile: "只在核对已提交的原单…", recognize: "正在识别图片，已有字段优先。" };
       status(working[action]);
       if (action === "recognize") note(working[action]);
-      form.inert = action === "confirm";
+      form.inert = action === "confirm" || action === "save_boyi";
       controls();
       try {
         const existed = Boolean(current);
@@ -483,11 +590,16 @@
           return current;
         }
         let view;
-        if (action === "quote" || action === "save") {
+        if (action === "quote" || action === "service") {
+          dirty = false;
+          const args = action === "quote" ? { fields: data, financial_review: review() } : extra;
+          return query({ action, ...ref(), ...args }, data);
+        }
+        if (action === "save") {
           view = !existed && !savedId && action === "save" && JSON.stringify(current.fields) === JSON.stringify(data) ? current :
             await api({ action, ...ref(), fields: data, financial_review: review() });
         } else {
-          if (action === "recognize" && existed && dirty) {
+          if ((action === "recognize" || choosing) && existed && dirty) {
             current = await api({ action: "save", ...ref(), fields: data, financial_review: review() });
             if (epoch !== start) { pending = true; return; }
           }
@@ -499,15 +611,18 @@
           else changedElsewhere("本票进入了出单处理，请先刷新状态。");
           return;
         }
+        if (action === "save_boyi") {
+          flight = null;
+          pending = false;
+          if (!view.manual_id) throw new Error("博益单未核实，请先刷新。");
+        }
         display(view, action === "recognize");
+        if (view.preview_id || (action === "save_boyi" && printRequested())) await preview(view.manual_id);
         if (action === "recognize") {
           note(view.message, view.recognition?.status === "failed");
           if (view.recognition?.status === "done" && !validateQuoteRequest(read())) pending = true;
         }
         if (action === "save" && !automatic) note("开单草稿已保存，未生成博益单。");
-        if (action === "quote" && !view.message && window.matchMedia("(max-width: 999px)").matches) {
-          note("本轮报价已返回，请查看三家报价。");
-        }
         if (["confirm", "select", "reconcile", "service"].includes(action)) focusOn($("#order-panel-title"));
         return view;
       } catch (error) {
@@ -519,9 +634,9 @@
         }
       } finally {
         busy = false;
-        form.inert = false;
+        form.inert = Boolean(current?.manual_id && !savedId);
         controls();
-        if (pending && !blocked) { pending = false; schedule(); }
+        if (pending && !blocked && !flight) { pending = false; schedule(); }
       }
     }
     function change(event) {
@@ -539,10 +654,24 @@
         if (!busy) note("本票已锁定。需要录入下一票，请点击「新开一票」。", true);
         return;
       }
-      resetView();
+      const reprice = priceKey(read()) !== priced;
+      if (reprice) resetView();
+      else {
+        if (current?.final || current?.recheck) {
+          decision.replaceChildren();
+          showDecision(current);
+        }
+        if (key === "delivery_method" && current?.selected) {
+          const offer = current.providers.flatMap(p => p.offers).find(o => o.id === current.selected);
+          if (getText(key) && getText(key).replace("送货", "派送") !== offer?.delivery) {
+            render({ ...current, selected: "", phase: flight ? "quoting" : "quoted" });
+          }
+        }
+        controls();
+      }
       note("");
       const missing = validateQuoteRequest(read());
-      status(missing || "资料已变动，准备重新询价…");
+      status(missing || (reprice ? "资料已变动，准备重新询价…" : "计价条件未变，保留本轮报价。"));
       schedule();
     }
     let historyGeneration = 0;
@@ -609,7 +738,9 @@
       blocked = false;
       heldFunds = false;
       pending = false;
-      creation = current = null;
+      flight = creation = current = null;
+      form.inert = false;
+      priced = "";
       filling = true;
       try {
         resetForm();
@@ -754,12 +885,25 @@
       try { await recognize(file, stamp()); }
       catch (error) { note(error.message, true); }
     });
+    // Once there is a draft both save buttons must use its single server-side
+    // binding. An ordinary unquoted manual form keeps the independent POST.
+    form.addEventListener("submit", event => {
+      if (savedId || (!current && !creation)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (current?.manual_id || busy || blocked || !current) {
+        note("请先核对本票保存状态，勿重复保存。", true);
+        return;
+      }
+      perform("save_boyi");
+    }, true);
     for (const type of ["input", "change", "compositionend"]) form.addEventListener(type, change);
     form.addEventListener("boyi:manual-mode", () => {
       if (savedMode() === "editing" || (savedId && savedReady())) {
         cancelSchedule();
         ++epoch;
-        current = null;
+        flight = current = null;
+        priced = "";
         dirty = blocked = pending = false;
         last = snapshot();
         render(null);
@@ -769,6 +913,9 @@
     });
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
     window.addEventListener("focus", () => refresh(true));
+    window.setInterval(() => {
+      if (!flight && current?.phase === "quoting" && !root.hidden) refresh(true);
+    }, 700);
     window.setInterval(() => {
       if (current && current.phase !== "issued" && !root.hidden && root.getClientRects().length) refresh(true);
     }, 15000);

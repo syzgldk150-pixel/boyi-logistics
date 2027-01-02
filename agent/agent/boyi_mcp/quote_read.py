@@ -58,10 +58,12 @@ def _require(condition):
 def _original_request(record, arguments, request):
     # Compare the exact original request, not just rounded volume. Do not
     # reproduce the installed plugin's normalization or pricing formulas.
-    inputs = {k: arguments[k] for k in ("address", "weight", "volume", "best_service") if k in arguments}
+    inputs = {k: arguments[k] for k in ("address", "weight", "volume", "best_service", "yunda_pieces", "yunda_delivery") if k in arguments}
     _require(isinstance(record, dict) and record == inputs and _positive(record["weight"]))
     _require(request["address"] == inputs["address"] and _decimal(request["weight"]) == Decimal(str(inputs["weight"])))
     _require(_decimal(request["volume"]) > 0 and request.get("best_service") == inputs.get("best_service"))
+    for key in ("yunda_pieces", "yunda_delivery"):
+        _require(request.get(key) == inputs.get(key) and type(request.get(key)) is type(inputs.get(key)))
     if "volume" in inputs:
         _require(_positive(record["volume"]) and "volume_defaulted" not in request
                  and _decimal(request.get("volume_entered", request["volume"])) == Decimal(str(inputs["volume"])))
@@ -100,7 +102,7 @@ def verified_quote(row, actor_id, arguments, *, source, active_version=None):
              and row["actor_id"] == actor_id and row["plugin_id"] == _PLUGIN
              and (source == "mcp" or (source in {"console", "feishu"} and (
                  row["plugin_version"] == active_version if active_version else
-                 row["plugin_version"] in {"1.0.12", "1.1.0", "1.1.1"})))
+                 row["plugin_version"] in {"1.0.12", "1.1.0", "1.1.1", "1.1.2"})))
              and row["status"] == "COMPLETED" and not row.get("error_code") and not row.get("preview_invocation_id")
              and row["operation"] == f"automation.{row['automation_id']}.run")
     invocation = AutomationProjectInvocation.from_mapping(row["invocation_json"])
@@ -114,12 +116,19 @@ def verified_quote(row, actor_id, arguments, *, source, active_version=None):
     }))
     result = row["result_json"]
     data, meta = result["data"], result["meta"]
+    providers = _PROVIDERS
+    if "yunda_pieces" in arguments or "yunda_delivery" in arguments:
+        _require(source == "console" and active_version == "1.1.2"
+                 and type(arguments.get("yunda_pieces")) is int and 1 <= arguments["yunda_pieces"] <= 999999
+                 and arguments.get("yunda_delivery") in ("自提", "派送") and "volume" in arguments
+                 and "best_service" not in arguments and set(data) == {"request", "yunda"})
+        providers = ("yunda",)
     _require(result["status"] == "SUCCESS" and not result.get("error")
-             and meta["source_system"] == ",".join(_PROVIDERS) and meta["write_outcome"] == "NOT_APPLIED"
+             and meta["source_system"] == ",".join(providers) and meta["write_outcome"] == "NOT_APPLIED"
              and meta["pagination_complete"] is True and isinstance(meta["evidence_refs"], list)
              and meta["evidence_refs"] and all(isinstance(ref, str) and ref.strip() for ref in meta["evidence_refs"])
-             and type(meta["record_count"]) is int and all(isinstance(data[k]["quotes"], list) for k in _PROVIDERS)
-             and meta["record_count"] == sum(len(data[k]["quotes"]) for k in _PROVIDERS))
+             and type(meta["record_count"]) is int and all(isinstance(data[k]["quotes"], list) for k in providers)
+             and meta["record_count"] == sum(len(data[k]["quotes"]) for k in providers))
     stamp = meta["observed_at"]
     _require(isinstance(stamp, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(?:\.[0-9]{1,6})?Z", stamp))
     datetime.fromisoformat(stamp[:-1] + "+00:00")

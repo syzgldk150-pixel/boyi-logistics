@@ -997,6 +997,22 @@ class DocumentServiceMixin:
                 raise ValueError("等待本次报价超时，请在自动化项目中查看这次执行记录。")
             time.sleep(0.5)
 
+    def _order_manual_form(self, handler, fields):
+        """Use the same full form and active validators as the independent BY save."""
+        if (not isinstance(fields, dict) or set(fields) != self._MANUAL_EDIT_FORM_FIELDS
+                or any(not isinstance(v, str) or len(v) > 2000 for v in fields.values())):
+            raise ValueError("请核对完整的博益单资料。")
+        values = {k: v.strip() for k, v in fields.items()}
+        values["field_weight_volume"] = compose_manual_weight_volume(
+            values["field_weight_kg"], values["field_volume_m3"])
+        normalized, problem = self.service._normalized_manual_waybill_fields(values)
+        if normalized is None:
+            raise ValueError(problem)
+        allowed, reason = self._validate_active_waybill_entry_extensions(handler, values)
+        if not allowed:
+            raise ValueError(reason)
+        return {k: normalized[k] for k in MANUAL_WAYBILL_EDIT_FIELDS}
+
     def _handle_waybill_order(self, handler: BaseHTTPRequestHandler) -> None:
         """Only the active human session can sign the closed MCP order request."""
         context = self._control_plane_write_context(handler)
@@ -1011,6 +1027,22 @@ class DocumentServiceMixin:
                 or ("image" in params and action not in {"recognize", "compare"})):
             self._control_plane_error(handler, HTTPStatus.BAD_REQUEST, "INVALID_ORDER_REQUEST", "开单操作无效。")
             return
+        # Only the Console can produce normalized manual fields. The browser
+        # cannot bypass template checks or the enabled validator set.
+        if ("manual" in params or ("manual_form" in params and action not in {"confirm", "save_boyi"})
+                or (action == "save_boyi" and "manual_form" not in params)):
+            self._control_plane_error(handler, HTTPStatus.BAD_REQUEST, "INVALID_ORDER_REQUEST", "博益单保存资料无效。")
+            return
+        if "manual_form" in params:
+            try:
+                params["manual"] = self._order_manual_form(handler, params.pop("manual_form"))
+            except ValueError as exc:
+                self._control_plane_error(handler, HTTPStatus.UNPROCESSABLE_ENTITY, "INVALID_ORDER_FORM", str(exc))
+                return
+            except Exception:
+                self._control_plane_error(handler, HTTPStatus.SERVICE_UNAVAILABLE, "ORDER_UNAVAILABLE",
+                                          "博益单校验暂不可用，未向平台提交。")
+                return
         try:
             result = call_business(self, "waybill-order", params, trusted_context=context,
                                    request_id=handler.headers.get("X-Browser-Request-UUID", ""),

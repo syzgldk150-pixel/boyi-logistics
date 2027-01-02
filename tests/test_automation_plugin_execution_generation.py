@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from agent.automation_plugins import read_progress
 from agent.automation_plugins import sandbox as sandbox_module
 from agent.automation_plugins.errors import PluginConflictError, PluginExecutionError
 from agent.automation_plugins.execution import PluginExecutionRouter
@@ -1551,3 +1552,55 @@ def test_bubblewrap_canary_caches_success_and_never_uses_broker(
     assert str(base) in command
     assert "BOYI_PLUGIN_EXECUTION_CAPABILITY" not in command
 
+
+
+def test_progress_reader_reassembles_split_frames_and_preserves_final_result():
+    async def run():
+        received = []
+        first = '{"progress":{"platform":"韵达"}}\n'.encode()
+        second = b'{"progress":{"platform":"best"}}\n'
+        final = b'{"ok":true}'
+        reader = asyncio.StreamReader()
+
+        async def publish(item):
+            received.append(item)
+            if len(received) == 2:
+                reader.feed_data(final[3:])
+                reader.feed_eof()
+
+        async def write():
+            for byte in first:
+                reader.feed_data(bytes([byte]))
+                await asyncio.sleep(0)
+            reader.feed_data(second + final[:3])
+
+        task = asyncio.create_task(write())
+        limit = len(first + second + final)
+        assert await asyncio.wait_for(read_progress.read_frames(reader, limit, publish), 2) == final
+        await task
+        assert received == [{"platform": "韵达"}, {"platform": "best"}]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("data, limit", [
+    (b'not-a-frame\n', 64),
+    (b'{"progress":[]}\n', 64),
+    (b'{"progress":{},"other":true}\n', 64),
+    (b'{"progress":{}}\n' * 4, 128),
+    (b'{"progress":{}}\n{}', 17),
+    (b'{"progress":{"value":"' + b'x' * (256 * 1024) + b'"}}\n', 512 * 1024),
+])
+def test_progress_reader_rejects_invalid_or_excess_output(data, limit):
+    async def run():
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+
+        async def publish(_item):
+            pass
+
+        with pytest.raises(PluginExecutionError):
+            await read_progress.read_frames(reader, limit, publish)
+
+    asyncio.run(run())

@@ -51,6 +51,7 @@ class Provider:
         self.key = str(uuid4())
         self.view = {}
         self.missing_contract = False
+        self.recheck_only = False
         self.changed = False
         self.engine = "qwen"
         self.held = None
@@ -107,6 +108,15 @@ class Provider:
         self.view.update(version=params["version"] + 1, changed=False, message="")
         if op == "save":
             self.view.update(fields=params["fields"], phase="draft", providers=[], selected="")
+        elif op == "estimate" and self.recheck_only:
+            self.view.update(can_confirm=False, recheck={
+                "pieces": 100, "site": "示例网点", "delivery": "派送", "amount": "19.60",
+                "chargeable_weight": "32", "surcharges": ["原站派送提示"], "details": ["收派费 ¥0", "子单费 ¥2.50"]})
+        elif op == "estimate":
+            self.view.update(can_confirm=True, final={"amount": "1.50", "details": ["运费明细来自平台"],
+                             "chargeable_weight": "31", "surcharges": ["本票加收由原站提示"]})
+        elif op == "save_boyi":
+            self.view.update(phase="draft", manual_id=8, manual_number="BY00008", selected="", providers=[])
         elif op in {"quote", "service", "confirm"}:
             if op == "service":
                 assert params["choice"] == "1.2026.DISP"
@@ -116,8 +126,10 @@ class Provider:
                              message="加收提示发生变化，请重新选择。" if self.changed else "")
         elif op == "select":
             platform = next(o["platform"] for p in self.view["providers"] for o in p["offers"] if o["id"] == params["offer"])
-            self.view.update(phase="selected", selected=params["offer"], prefill_platform=platform, can_confirm=not self.missing_contract,
+            self.view.update(phase="selected", selected=params["offer"], prefill_platform=platform, can_confirm=False, final=None, can_estimate=not self.missing_contract,
                              blocked="承运商正式开单尚未核实。" if self.missing_contract else "")
+            if self.recheck_only:
+                self.view.update(can_recheck=True, can_estimate=False, blocked="韵达按标准快运、正常货物、现金复核，尚未开放正式提交。")
         elif op == "recognize":
             self.view.update(phase="draft", fields={**INPUT, **self.view["fields"]},
                              recognition={"status": "done", "engine": "qwen",
@@ -205,9 +217,33 @@ def test_open_date_and_destination_do_not_overlap_across_grid_breakpoints():
         assert page.locator("#field_destination_site").evaluate("el => el === document.activeElement")
 
 
+def test_yunda_quantity_preview_does_not_enable_issue_or_overwrite_freight():
+    with browser_page() as (page, provider):
+        provider.recheck_only = True
+        page.locator("#field_freight_fee").fill("98.51")
+        page.locator("#field_destination_site").fill("示例县")
+        page.locator("#field_delivery_method").select_option("送货")
+        page.locator("#field_payment_method").select_option("寄付")
+        enter(page)
+        page.locator("#field_quantity_lines").fill("100")
+        page.locator('[data-carrier="yunda"] button').click()
+        page.get_by_role("button", name="按实际件数复核韵达").click()
+        page.get_by_text("韵达复核价 ¥19.60", exact=True).wait_for()
+        panel = page.locator("[data-order-decision]").inner_text()
+        assert "100 件 · 派送 · 示例网点" in panel and "收派费 ¥0" in panel and "计费重量 32 kg" in panel
+        assert page.locator(".order-confirm").is_disabled()
+        assert page.locator("#field_freight_fee").input_value() == "98.51"
+        assert [p["action"] for p in provider.calls] == ["start", "quote", "select", "estimate"]
+        page.locator("#field_quantity_lines").fill("101")
+        assert "韵达复核价" not in page.locator("[data-order-decision]").inner_text()
+
+
 def test_actual_page_automatically_requotes_and_never_updates_customer_money():
     with browser_page() as (page, provider):
         page.locator("#field_freight_fee").fill("98.51")
+        page.locator("#field_destination_site").fill("示例县")
+        page.locator("#field_delivery_method").select_option("送货")
+        page.locator("#field_payment_method").select_option("寄付")
         enter(page)
         page.locator('[data-carrier="best"]').wait_for()
         assert [p["action"] for p in provider.calls] == ["start", "quote"]
@@ -219,11 +255,18 @@ def test_actual_page_automatically_requotes_and_never_updates_customer_money():
         page.locator('[data-carrier="best"] .order-price').wait_for()
         assert page.locator('[data-carrier="yunda"] .order-price').text_content() == "¥0"
         page.locator('[data-carrier="yunda"] button').click()
+        assert page.locator(".order-confirm").is_disabled()
+        page.get_by_role("button", name="按本票资料核价").click()
+        page.get_by_text("平台开单价 ¥1.50", exact=True).wait_for()
+        assert "计费重量 31 kg" in page.locator("[data-order-decision]").inner_text()
         page.locator(".order-confirm").click()
         page.get_by_text("加收提示发生变化，请重新选择。", exact=True).wait_for()
         assert page.locator(".order-confirm").count() == 0
         assert page.locator("#field_freight_fee").input_value() == "98.51"
         assert page.url == PAGE and [p["action"] for p in provider.calls].count("confirm") == 1
+        assert provider.calls[-1]["manual_form"]["field_freight_fee"] == "98.51"
+        assert set(provider.calls[-1]["manual_form"]) == LocalDocFlowApp._MANUAL_EDIT_FORM_FIELDS
+        assert all("manual_form" not in r for r in provider.calls[:-1])
         provider.missing_contract = True
         page.locator('[data-carrier="ronghui"] button').click()
         page.locator(".order-confirm").wait_for()
@@ -591,3 +634,81 @@ def test_order_page_only_uses_trusted_context_and_keeps_unrelated_json_limit():
     handler.rfile.seek(0)
     assert app._read_control_plane_json(handler) is None
     assert outcomes[-1][0] == 413
+
+
+def test_first_price_can_be_picked_before_another_account_returns_and_remark_does_not_requote():
+    with browser_page() as (page, provider):
+        provider.delay = "quote"
+        with page.expect_request(lambda r: r.url == ORDER and r.post_data_json["action"] == "quote") as request:
+            enter(page)
+        page.get_by_text("正在查询三家系统价…", exact=True).wait_for()
+        rid = request.value.headers["x-browser-request-uuid"]
+        route, _ = provider.held
+        rows = provider.view["providers"]
+        provider.view.update(phase="quoting", providers=[rows[1]], round=rid)
+        page.locator('[data-carrier="yunda"] button').click()
+        page.locator('[data-carrier="yunda"] .order-picked').wait_for()
+        assert not page.locator('[data-carrier="best"]').count()
+        page.locator("#field_remark").fill("补充包装说明")
+        selected = provider.view["selected"]
+        provider.view.update(version=4, phase="selected", providers=rows)
+        old = provider.respond
+
+        def save(params):
+            if params["action"] == "save":
+                provider.calls.append(params)
+                provider.view.update(version=5, fields=params["fields"])
+                return provider.view
+            return old(params)
+
+        provider.respond = save
+        with page.expect_response(lambda r: r.url == ORDER and r.request.post_data_json["action"] == "save"):
+            route.fulfill(json={"ok": True, "data": provider.view})
+        assert provider.view["selected"] == selected and provider.view["fields"]["remark"] == "补充包装说明"
+        assert [p["action"] for p in provider.calls].count("quote") == 1
+        assert page.locator('[data-carrier="yunda"] .order-picked').is_visible()
+
+
+def test_draft_manual_save_posts_once_and_failed_preview_only_reopens_preview():
+    with browser_page() as (page, provider):
+        page.locator("#field_destination_site").fill("示例县")
+        page.locator("#field_payment_method").select_option("寄付")
+        page.locator("#field_delivery_method").select_option("送货")
+        enter(page)
+        page.locator('[data-carrier="yunda"]').wait_for()
+        page.locator("[data-manual-save]").click()
+        page.get_by_text("已保存，打印预览未打开。", exact=False).wait_for()
+        page.get_by_role("button", name="重新打开博益单预览").click()
+        assert [p["action"] for p in provider.calls] == ["start", "quote", "save_boyi"]
+        assert page.locator("#field_waybill_no").input_value() == "BY00008"
+        assert page.locator("[data-manual-form]").evaluate("f => f.inert")
+
+
+def test_platform_confirmation_uses_the_same_full_manual_validation():
+    from console.tests.test_manual_waybill_edit import build_app, edit_fields, JsonHandler
+    app = build_app()
+    sent = []
+    app._control_plane_write_context = lambda h: {"_console_principal": {"actor_id": "7"}}
+    app._agent_request = lambda *a, **kw: sent.append(kw["payload"]["params"]) or {"ok": True, "data": {}}
+    app._control_plane_success = lambda *a, **kw: None
+    app._control_plane_error = lambda *a, **kw: None
+
+    def post(**kwargs):
+        handler = JsonHandler({"action": "confirm", "id": str(uuid4()), "version": 2, "offer": "choice", **kwargs})
+        handler.headers["X-Browser-Request-UUID"] = str(uuid4())
+        app._handle_waybill_order(handler)
+
+    post(manual=edit_fields())
+    post(manual_form=edit_fields(field_open_date=""))
+    post(manual_form=edit_fields(field_freight_fee="未知"))
+    assert not sent and not app._validate_active_waybill_entry_extensions.called
+    app._validate_active_waybill_entry_extensions.return_value = (False, "暂不可用")
+    post(manual_form=edit_fields())
+    assert not sent
+    app._validate_active_waybill_entry_extensions.return_value = (True, "")
+    post(manual_form=edit_fields(field_freight_fee="0", field_transfer_fee=""))
+    assert len(sent) == 1
+    manual = sent[0]["manual"]
+    assert manual["weight_volume"] == "10kg / 0.1m³"
+    assert manual["freight_fee"] == "0.00" and manual["transfer_fee"] == ""
+    assert "waybill_no" not in manual and "manual_form" not in sent[0]

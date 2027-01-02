@@ -9,7 +9,7 @@ from agent.boyi_mcp import ToolProblem, transport
 from agent.waybill_order.labels import LABELS, REQUIRED
 from shared.redaction import REDACTED, redact_text
 from shared.waybill_entry_extensions import WAYBILL_ENTRY_DRAFT_MAX_LENGTHS
-from shared.waybill_links import WAYBILL_LINK_PLATFORMS as CARRIERS
+from shared.waybill_links import MANUAL_WAYBILL_EDIT_FIELDS, WAYBILL_LINK_PLATFORMS as CARRIERS
 
 
 FIELDS = {
@@ -41,14 +41,17 @@ ACTIONS = {
     "save": ("id", "version", "fields"), "quote": ("id", "version", "fields"),
     "service": ("id", "version", "choice"), "select": ("id", "version", "offer"),
     "prefill": ("id", "version", "offer"),
+    "estimate": ("id", "version", "offer"), "save_boyi": ("id", "version", "manual"),
     "confirm": ("id", "version", "offer"), "reconcile": ("id", "version"),
     "recognize": ("id", "version", "image"),
 }
-OPTIONAL = {"convert": ("fields",), "start": ("manual_id", "financial_review"), "quote": ("financial_review",), "save": ("financial_review",)}
+OPTIONAL = {"confirm": ("manual", "auto_print"), "convert": ("fields",), "start": ("manual_id", "financial_review"), "quote": ("financial_review",), "save": ("financial_review",)}
 _SCHEMA = {
     "text": {"type": "string", "minLength": 1, "maxLength": 4000},
     "id": ID, "version": REV, "fields": FIELDS_SCHEMA, "offer": OPTION, "choice": OPTION,
-    "financial_review": {"type": "boolean"},
+    "financial_review": {"type": "boolean"}, "auto_print": {"type": "boolean"},
+    "manual": {"type": "object", "additionalProperties": False, "required": list(MANUAL_WAYBILL_EDIT_FIELDS),
+               "properties": {k: {"type": "string", "maxLength": 4000} for k in MANUAL_WAYBILL_EDIT_FIELDS}},
     "manual_id": {"type": "integer", "minimum": 1}, "engine": {"enum": ["qwen", "paddle"]},
     **_BENCHMARK, "approved_sample": {"const": True},
     "records": {"type": "array", "minItems": 1, "maxItems": 100, "items": _PAIR},
@@ -153,7 +156,6 @@ def verify_fields(fields, offer):
         raise OrderError("该结算方式需另行人工核实，无法按本次普通试算出单。")
     if fields.get("delivery_method") and fields["delivery_method"].replace("送货", "派送") != offer["delivery"]:
         raise OrderError("送货方式与选中方案不一致，请更新资料后重新查询。")
-    if fields.get("destination_site") and fields["destination_site"] != offer["site"]:
-        raise OrderError("目的网点与所选方案不一致，请核对。")
+    # The local arrival county is not the carrier's dispatch outlet.
     if not offer.get("site") or offer["scope"] == "unverified":
         raise OrderError("尚未取得本票可复核的网点或加收信息。")

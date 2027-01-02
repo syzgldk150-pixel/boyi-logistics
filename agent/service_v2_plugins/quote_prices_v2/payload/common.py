@@ -35,7 +35,7 @@ def positive_number(value, name):
 
 def quote_inputs(arguments):
     if (not isinstance(arguments, dict) or not {"address", "weight"} <= set(arguments)
-            or set(arguments) - {"address", "weight", "volume", "best_service"}):
+            or set(arguments) - {"address", "weight", "volume", "best_service", "yunda_pieces", "yunda_delivery"}):
         raise QuoteError("请提供完整收货地址和重量（公斤），体积（立方米）可省略")
     address = arguments["address"]
     if not isinstance(address, str) or not address.strip() or len(address) > 500:
@@ -52,6 +52,13 @@ def quote_inputs(arguments):
         request["volume_defaulted"] = True
     elif volume != entered:
         request["volume_entered"] = format(entered.normalize(), "f")
+    if "yunda_pieces" in arguments or "yunda_delivery" in arguments:
+        pieces = arguments.get("yunda_pieces")
+        delivery = arguments.get("yunda_delivery")
+        if (type(pieces) is not int or not 1 <= pieces <= 999999 or delivery not in ("派送", "自提")
+                or volume_defaulted or "best_service" in arguments):
+            raise QuoteError("韵达复核需要实际件数、送货方式及体积，不能同时选择百世服务")
+        request.update(yunda_pieces=pieces, yunda_delivery=delivery)
     if "best_service" in arguments:
         selected = arguments["best_service"]
         if not isinstance(selected, str) or not re.fullmatch(r"[12][.][1-9][0-9]{0,19}[.][A-Z_]{2,30}", selected):

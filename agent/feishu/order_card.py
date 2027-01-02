@@ -226,10 +226,7 @@ def order_card(view, *, edit=False, hint="", page=0):
         offer = next(item for provider in view["providers"] for item in provider["offers"]
                      if item["id"] == view["selected"])
         body += [{"tag": "hr"}, _line("已选择 " + CARRIERS[offer["platform"]] + " · " + _offer_line(offer))]
-        if view["can_confirm"]:
-            body.append(_button(view, "确认价格并正式开单", "confirm", primary=True, offer=offer["id"]))
-        else:
-            body.append(_line(view["blocked"] or "正式开单暂不可用。"))
+        body.append(_line(view["blocked"] or "请在本人博益后台补齐资料，核对开单价后确认。"))
     if not form:
         if view["editable"] and (view.get("providers") or blocked_form):
             body.append(_button(view, "重新查三家" if view.get("providers") else "查三家报价", "reprice"))

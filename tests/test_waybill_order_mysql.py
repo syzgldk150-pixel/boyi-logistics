@@ -12,7 +12,8 @@ from uuid import uuid4
 import pytest
 
 from agent.orchestration.models import Actor, ActorType
-from agent.waybill_order.carrier import Estimate, Readback
+from agent.waybill_order.carrier import Estimate, NotIssued, Readback
+from shared.waybill_links import MANUAL_WAYBILL_EDIT_FIELDS
 from agent.waybill_order.contract import Caller, OrderError
 from agent.waybill_order.quotes import project
 from agent.waybill_order.store import Orders
@@ -28,7 +29,7 @@ F = Caller("person-a", Actor(ActorType.FEISHU_USER, "ou_test", ("admin",), authe
            "feishu", "chat-test", "card-test")
 FIELDS = {"receiver_name": "测试收件人", "receiver_phone": "13800000000", "receiver_address": "测试市测试区虚构街一号",
           "sender_name": "测试寄件", "sender_phone": "13900000000", "sender_address": "测试发件地址",
-          "payment_method": "寄付", "goods_name_lines": "样品",
+          "delivery_method": "送货", "destination_site": "示例县", "payment_method": "寄付", "goods_name_lines": "样品",
           "quantity_lines": "2", "package_type_lines": "箱", "volume_m3": "0.1", "weight_kg": "10"}
 
 
@@ -58,7 +59,7 @@ class Quoter:
     price = "12.30"
     lines = ()
 
-    async def fetch(self, caller, inputs, request_id):
+    async def fetch(self, caller, inputs, request_id, *, progress=None):
         self.calls += 1
         data = {"yunda": {"status": "success", "quotes": [
             {"label": "韵达派送（一口价）", "delivery_method": "派送", "site_name": "测试站", "amount": self.price}],
@@ -108,6 +109,12 @@ async def authorized(caller, action):
         raise OrderError('身份不同。')
 
 
+def manual_form(**overrides):
+    row = {k: FIELDS.get(k, "") for k in MANUAL_WAYBILL_EDIT_FIELDS}
+    row.update(open_date="2026/10/13", freight_fee="0.00", weight_volume="10kg / 0.1m³", receipt_required="0")
+    return {**row, **overrides}
+
+
 async def prepare(store, manual_id=None):
     quoter, port = Quoter(), Platform()
     w = Workflow(store, quoter, {"yunda": port}, authorized, None)
@@ -118,21 +125,25 @@ async def prepare(store, manual_id=None):
     assert quote["providers"][2]["error"] == "缺少网点"
     offer = quote["providers"][1]["offers"][0]["id"]
     selected = await w.run(F, {**ref, "version": quote["version"], "action": "select", "offer": offer}, rid())
-    assert selected["can_confirm"], selected
-    confirm = {**ref, "version": selected["version"], "action": "confirm", "offer": offer}
+    assert selected["can_estimate"] and not selected["can_confirm"], selected
+    estimate = await w.run(P, {**ref, "version": selected["version"], "action": "estimate", "offer": offer}, rid())
+    assert estimate["can_confirm"] and estimate["final"]["amount"] == port.final, estimate
+    confirm = {**ref, "version": estimate["version"], "action": "confirm", "offer": offer}
+    if not manual_id:
+        confirm.update(manual=manual_form(), auto_print=True)
     return SimpleNamespace(service=w, quotes=quoter, carrier=port, confirm=confirm)
 
 
 def test_human_browser_prefill_only_reads_current_valid_selection(store):
     async def run():
         case = await prepare(store)
-        params = {**case.confirm, "action": "prefill"}
+        params = {**{k: case.confirm[k] for k in ("version", "id", "offer")}, "action": "prefill"}
         before = store.read(P, params["id"])
         quotes = case.quotes.calls
         result = await case.service.run(P, params, rid())
         assert result["platform"] == case.service.view(before)["prefill_platform"] == "yunda"
         assert result["fields"] == {k: v for k, v in FIELDS.items()
-                                    if k not in {"package_type_lines", "payment_method", "sender_address"}}
+                                    if k not in {"package_type_lines", "payment_method", "sender_address", "delivery_method", "destination_site"}}
         assert set(result) == {"id", "version", "offer", "platform", "fields"}
         for caller, patch in [(P, {"version": 1}), (P, {"offer": rid()}), (F, {}), (replace(P, person_id="other"), {})]:
             with pytest.raises(OrderError):
@@ -150,7 +161,7 @@ def test_human_browser_prefill_only_reads_current_valid_selection(store):
 def test_prefill_rechecks_binding_and_version_after_account_lookup(store, changed):
     async def run():
         case = await prepare(store)
-        params = {**case.confirm, "action": "prefill"}
+        params = {**{k: case.confirm[k] for k in ("version", "id", "offer")}, "action": "prefill"}
 
         async def check(quote):
             assert quote["accounts"] == {"yunda": "acct"}
@@ -166,10 +177,10 @@ def test_prefill_rechecks_binding_and_version_after_account_lookup(store, change
     asyncio.run(run())
 
 
-def test_simultaneous_confirm_and_no_new_boyi_row(store):
+def test_simultaneous_confirm_saves_exactly_one_boyi_row(store):
     async def run():
         case = await prepare(store)
-        results = await asyncio.gather(*(case.service.run(user, case.confirm, rid()) for user in (P, F)),
+        results = await asyncio.gather(*(case.service.run(user, case.confirm, rid()) for user in (P, P)),
                                        return_exceptions=True)
         assert len([r for r in results if isinstance(r, OrderError)]) == 1, results
         row = store.read(P, case.confirm["id"])
@@ -177,7 +188,11 @@ def test_simultaneous_confirm_and_no_new_boyi_row(store):
         assert case.carrier.count == 1 and case.carrier.lookups == 1
         with store.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n FROM boyi_waybills")
-            assert cur.fetchone()["n"] == 0
+            assert cur.fetchone()["n"] == 1
+            cur.execute("SELECT waybill_no,freight_fee,transfer_fee,open_date,destination_site FROM boyi_waybills")
+            saved = cur.fetchone()
+            assert saved["waybill_no"] == row["manual_number"] and saved["destination_site"] == "示例县"
+            assert str(saved["open_date"]) == "2026-10-13" and saved["freight_fee"] == "0.00" and saved["transfer_fee"] == ""
             cur.execute("SELECT action FROM waybill_order_events ORDER BY revision")
             assert [r["action"] for r in cur.fetchall()].count("submit") == 1
         with pytest.raises(OrderError):
@@ -186,26 +201,84 @@ def test_simultaneous_confirm_and_no_new_boyi_row(store):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["price", "surcharge", "final"])
-def test_change_invalidates_both_channels_and_forces_new_quotes(store, change):
+def test_selected_platform_only_reprices_and_requires_fresh_confirmation(store):
     async def run():
         c = await prepare(store)
-        if change == "surcharge":
-            c.quotes.lines = ("新增一条文字提示",)
-        elif change == "price":
-            c.quotes.price = "0"
-        else:
-            c.carrier.final = "18.20"
-        state = await c.service.run(F, c.confirm, rid())
-        assert state["phase"] == "quoted" and state["changed"] and not state["selected"]
-        assert c.quotes.calls == (3 if change == "final" else 2)
-        assert len(state["providers"]) == 3
-        assert not state["providers"][2]["offers"] and not state["can_confirm"]
-        if change == "price":
-            assert state["providers"][1]["offers"][0]["amount"] == "0"
+        c.carrier.final = "18.20"
+        state = await c.service.run(P, c.confirm, rid())
+        assert state["phase"] == "selected" and state["changed"] and state["selected"]
+        assert state["final"]["amount"] == "18.20" and state["can_confirm"]
+        assert c.quotes.calls == 1 and not c.carrier.count
+        assert not state["manual_id"]
         with pytest.raises(OrderError):
             await c.service.run(P, c.confirm, rid())
-        assert c.carrier.count == 0
+        issued = await c.service.run(P, {**c.confirm, "version": state["version"]}, rid())
+        assert issued["receipt"]["system_price"] == "18.20" and not issued["changed"]
+        assert issued["preview_id"] == issued["manual_id"] and c.carrier.count == 1
+        refresh = await c.service.run(P, {"action": "status", "id": state["id"]}, rid())
+        assert "preview_id" not in refresh
+    asyncio.run(run())
+
+
+def test_actual_quantity_change_invalidates_only_final_price(store):
+    async def run():
+        case = await prepare(store)
+        confirm = case.confirm
+        revised = await case.service.run(P, {"action": "save", "id": confirm["id"], "version": confirm["version"],
+                                             "fields": dict(FIELDS, quantity_lines="100")}, rid())
+        assert revised["selected"] == confirm["offer"] and revised["can_estimate"]
+        assert not revised["can_confirm"] and "final" not in revised
+        with pytest.raises(OrderError, match="实际资料核价"):
+            await case.service.run(P, {**confirm, "version": revised["version"]}, rid())
+        case.carrier.final = "19.00"
+        final = await case.service.run(P, {"action": "estimate", "id": confirm["id"], "version": revised["version"],
+                                          "offer": confirm["offer"]}, rid())
+        assert final["can_confirm"] and final["final"]["amount"] == "19.00"
+        assert final["fields"]["quantity_lines"] == "100" and case.quotes.calls == 1
+        assert case.carrier.count == 0 and not final["manual_id"]
+
+    asyncio.run(run())
+
+
+def test_manual_failure_or_unverified_commit_never_submits(store, monkeypatch):
+    async def run():
+        c = await prepare(store)
+        bad = {**c.confirm, "manual": manual_form(quantity_lines="100")}
+        failed = await c.service.run(P, bad, rid())
+        assert failed["phase"] == "failed" and not c.carrier.count
+        with store.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM boyi_waybills")
+            assert cur.fetchone()["n"] == 0
+        c = await prepare(store)
+        commit = store.commit
+
+        def lost(*args, **kw):
+            result = commit(*args, **kw)
+            if kw.get("manual"):
+                raise TimeoutError
+            return result
+        monkeypatch.setattr(store, "commit", lost)
+        with pytest.raises(OrderError):
+            await c.service.run(P, c.confirm, rid())
+        saved = store.read(P, c.confirm["id"])
+        assert saved["manual_id"] and not c.carrier.count and saved["phase"] == "checking"
+    asyncio.run(run())
+
+
+def test_definitive_rejection_keeps_boyi_number_and_allows_a_fresh_choice(store):
+    async def run():
+        c = await prepare(store)
+
+        async def reject(request, estimate):
+            assert request.boyi_number and request.boyi_number.startswith("BY")
+            assert store.read(P, c.confirm["id"])["manual_number"] == request.boyi_number
+            raise NotIssued(account=request.account, attempt=request.attempt, reference="refused", no_reservation=True)
+        c.carrier.submit = reject
+        state = await c.service.run(P, c.confirm, rid())
+        assert state["phase"] == "failed" and state["manual_id"] and not state["selected"]
+        quoted = await c.service.run(P, {"action": "quote", "id": state["id"], "version": state["version"],
+                                         "fields": FIELDS}, rid())
+        assert quoted["manual_id"] == state["manual_id"] and quoted["providers"]
     asyncio.run(run())
 
 
@@ -393,4 +466,198 @@ def test_issued_price_is_read_back_not_guessed_from_previous_quote(store):
         assert issued["receipt"]["system_price"] == "0" and issued["phase"] == "issued"
         assert issued["changed"] and "¥12.30" in issued["message"] and "人工核对" in issued["message"]
         assert c.carrier.count == 1 and c.carrier.lookups == 2
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replace_inputs", [False, True])
+def test_choose_as_prices_arrive_and_ignore_superseded_round(store, replace_inputs):
+    async def run():
+        class Staged(Quoter):
+            async def fetch(self, caller, inputs, request_id, *, progress=None):
+                full = await super().fetch(caller, inputs, request_id)
+                full["providers"][0] = project({"ronghui": {"status": "success", "quotes": [
+                    {"label": "融惠达", "product_name": "融惠达", "delivery_method": "派送",
+                     "site_name": "样本站", "amount": "0"}]}})[0]
+                for n, index in enumerate([1, 0, 2]):
+                    await progress({**full, "providers": [full["providers"][index]]})
+                    arrived[n].set()
+                    await resume[n].wait()
+                return full
+
+        arrived, resume = ([asyncio.Event() for _ in range(3)] for _ in range(2))
+        service = Workflow(store, Staged(), {}, authorized, None)
+        draft = await service.run(P, {"action": "start", "fields": FIELDS}, rid())
+
+        async def action(op, prior=None, **params):
+            if prior:
+                params.update(version=prior["version"])
+            return await service.run(P, {"action": op, "id": draft["id"], **params}, rid())
+
+        pending = asyncio.create_task(action("quote", draft, fields=FIELDS))
+        await asyncio.wait_for(arrived[0].wait(), 3)
+        early = await action("status")
+        assert early["editable"] and early["phase"] == "quoting" and len(early["providers"]) == 1
+        offer = early["providers"][0]["offers"][0]["id"]
+        resume[0].set()
+        await asyncio.wait_for(arrived[1].wait(), 3)
+        chosen = await action("select", early, offer=offer)
+        assert chosen["selected"] == offer and not chosen["can_confirm"]
+        assert (await action("status"))["selected"] == offer
+        with pytest.raises(OrderError):
+            await action("select", early, offer=offer)
+        other = chosen["providers"][0]["offers"][0]["id"]
+        changed = await action("select", chosen, offer=other)
+        edits = dict(FIELDS, remark="保留操作员输入")
+        if replace_inputs:
+            edits["weight_kg"] = "15"
+        saved = await action("save", changed, fields=edits)
+        resume[1].set()
+        resume[2].set()
+        finished = await pending
+        assert finished["fields"] == edits
+        if replace_inputs:
+            assert finished == saved and not finished.get("providers") and not finished["selected"]
+        else:
+            assert finished["selected"] == other and finished["phase"] == "selected"
+            assert len(finished["providers"]) == 3 and finished["providers"][2]["error"]
+            assert finished["providers"][0]["offers"][0]["amount"] == "0"
+            assert service.quotes.calls == 1
+    asyncio.run(run())
+
+
+def test_save_and_submit_share_one_manual_binding_even_from_two_tabs(store):
+    async def run():
+        c = await prepare(store)
+        save = {k: c.confirm[k] for k in ("id", "version", "manual")}
+        save["action"] = "save_boyi"
+        results = await asyncio.gather(*[c.service.run(P, args, rid()) for args in [save, c.confirm]],
+                                       return_exceptions=True)
+        assert len([v for v in results if isinstance(v, OrderError)]) == 1
+        row = store.read(P, save["id"])
+        assert row["manual_number"] and row["manual_id"]
+        assert c.carrier.count == int(row["phase"] == "issued")
+        with store.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM boyi_waybills")
+            assert cur.fetchone()["n"] == 1
+        with pytest.raises(OrderError):
+            await c.service.run(P, {**save, "version": row["version"]}, rid())
+    asyncio.run(run())
+
+
+def test_ambiguous_rejection_and_reserved_number_remain_lookup_only(store):
+    async def run():
+        c = await prepare(store)
+
+        async def pending(request, estimate):
+            raise NotIssued(account=request.account, attempt=request.attempt, reference="pending", no_reservation=False)
+        c.carrier.submit = pending
+        result = await c.service.run(P, c.confirm, rid())
+        assert result["phase"] == "unknown" and result["manual_id"]
+        with pytest.raises(OrderError):
+            await c.service.run(P, {**c.confirm, "version": result["version"]}, rid())
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("key,product,number", [("ronghui", "融惠达", "R90000000001"),
+                                               ("yunda", "一口价", "8000000001"),
+                                               ("best", "示例产品", "82000000001")])
+def test_only_selected_carrier_uses_actual_quantity_and_service_then_independent_read(store, key, product, number):
+    async def run():
+        class Three(Quoter):
+            async def fetch(self, caller, inputs, request_id, *, progress=None):
+                out = await super().fetch(caller, inputs, request_id)
+                data = {name: {"status": "success", "quotes": [{
+                    "label": "韵达派送（一口价）" if name == "yunda" else prod, "product_name": prod,
+                    "delivery_method": "派送", "site_name": "平台网点", "amount": "9.00"}],
+                    "delivery_notices": {"派送": {"scope": "ticket", "site": "平台网点", "lines": [],
+                                                  "selected": "1.1.DISP" if name == "best" else ""}}}
+                        for name, prod in (("yunda", "一口价"), ("ronghui", "融惠达"), ("best", "示例产品"))}
+                return {**out, "accounts": {k: "fixture-" + k for k in data}, "providers": project(data)}
+
+        events = []
+
+        class Selected:
+            async def final_price(self, req):
+                assert req.platform == key and req.account == "fixture-" + key
+                assert req.offer["product"] == product and req.offer["delivery"] == "派送"
+                assert req.fields["quantity_lines"] == "100" and req.fields["package_type_lines"] == "箱"
+                assert req.fields["volume_m3"] == "4" and req.fields["weight_kg"] == "1000"
+                assert req.offer["service"] == ("1.1.DISP" if key == "best" else "")
+                assert "freight_fee" not in req.fields and not req.boyi_number
+                events.append("price")
+                return Estimate(req.account, req.fingerprint, "12.50", ("原站提示",), "平台网点",
+                                "price-read", ("示例平台明细",), "1000")
+
+            async def submit(self, req, estimate):
+                assert req.boyi_number and req.boyi_number == store.read(P, draft["id"])["manual_number"]
+                assert estimate.amount == "12.50"
+                events.append("submit")
+                return number
+
+            async def lookup(self, req, reported):
+                assert reported == number and req.boyi_number
+                events.append("lookup")
+                return Readback(key, req.account, number, req.fingerprint, "issued-read", "12.50", req.attempt)
+
+        quoter = Three()
+        desk = Workflow(store, quoter, {key: Selected()}, authorized, None)
+        fields = dict(FIELDS, quantity_lines="100", weight_kg="1000", volume_m3="4")
+        draft = await desk.run(P, {"action": "start", "fields": fields}, rid())
+
+        async def act(previous, op, **kw):
+            return await desk.run(P, {"id": draft["id"], "version": previous["version"], "action": op, **kw}, rid())
+
+        quoted = await act(draft, "quote", fields=fields)
+        offer = next(p for p in quoted["providers"] if p["platform"] == key)["offers"][0]["id"]
+        selected = await act(quoted, "select", offer=offer)
+        priced = await act(selected, "estimate", offer=offer)
+        assert priced["final"]["amount"] == "12.50" and priced["final"]["chargeable_weight"] == "1000"
+        assert not priced["manual_id"] and events == ["price"]
+        result = await act(priced, "confirm", offer=offer, manual=manual_form(
+            quantity_lines="100", weight_volume="1000kg / 4m³"))
+        assert result["phase"] == "issued" and result["receipt"]["number"] == number
+        assert quoter.calls == 1 and events == ["price", "price", "submit", "lookup"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("site", ["测试站", "其他站"])
+def test_read_only_recheck_cannot_become_an_issuance_or_survive_a_quantity_edit(store, site):
+    async def run():
+        class ReadOnly(Quoter):
+            async def fetch(self, caller, inputs, request_id, *, progress=None, original=None):
+                if original is None:
+                    result = await super().fetch(caller, inputs, request_id)
+                    return {**result, "can_recheck_yunda": True}
+                assert original["accounts"] == {"yunda": "acct"}
+                assert inputs == {"address": FIELDS["receiver_address"], "weight": 10.0, "volume": 0.1,
+                                  "yunda_pieces": 100, "yunda_delivery": "派送"}
+                return {"pieces": 100, "amount": "0", "site": site, "delivery": "派送", "chargeable_weight": "12",
+                        "surcharges": [], "details": ["收派费 ¥0"], "invocation_id": request_id}
+
+        w = Workflow(store, ReadOnly(), {}, authorized, None)
+        fields = dict(FIELDS, quantity_lines="100")
+        d = await w.run(P, {"action": "start", "fields": fields}, rid())
+
+        async def act(view, action, **options):
+            return await w.run(P, {"action": action, "id": d["id"], "version": view["version"], **options}, rid())
+
+        q = await act(d, "quote", fields=fields)
+        offer = q["providers"][1]["offers"][0]["id"]
+        v = await act(q, "select", offer=offer)
+        assert v["can_recheck"] and not v["can_confirm"]
+        checked = await act(v, "estimate", offer=offer)
+        assert not checked["can_confirm"] and not checked["manual_id"] and "final" not in checked
+        if site == "其他站":
+            assert checked["phase"] == "failed" and "recheck" not in checked
+            return
+        assert checked["recheck"]["amount"] == "0" and checked["recheck"]["pieces"] == 100
+        with pytest.raises(OrderError):
+            await act(checked, "confirm", offer=offer, manual=manual_form(quantity_lines="100"))
+        updated = await act(checked, "save", fields=dict(fields, quantity_lines="101"))
+        assert "recheck" not in updated and updated["selected"] == offer and w.quotes.calls == 1
+        receipt = await act(updated, "save", fields=dict(fields, receipt_required=True))
+        assert not receipt.get("can_recheck")
+        with pytest.raises(OrderError):
+            await act(receipt, "estimate", offer=offer)
+
     asyncio.run(run())

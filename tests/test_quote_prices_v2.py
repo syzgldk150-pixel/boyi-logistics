@@ -210,3 +210,52 @@ def test_invalid_quote_keeps_only_observed_site_details(quotes, observed):
     result = run(broker, INPUT, providers=providers(best=invalid))["data"]["best"]
     assert result["status"] == "failed" and result["quotes"] == []
     assert result.get("details") == (details if observed else None)
+
+
+def test_all_accounts_start_together_and_progress_keeps_the_final_platform_order():
+    from threading import Barrier, Event
+    started = Barrier(3, timeout=3)
+    first, second = Event(), Event()
+    updates = []
+
+    def slow(client, request):
+        started.wait()
+        assert second.wait(3)
+        raise TimeoutError
+
+    def middle(client, request):
+        started.wait()
+        assert first.wait(3)
+        return provider(client, request)
+
+    def quick(client, request):
+        started.wait()
+        return provider(client, request)
+
+    def show(update):
+        updates.append(update["platform"])
+        (first if len(updates) == 1 else second).set()
+
+    result = run(broker, INPUT, providers=providers(yunda=quick, best=slow, ronghui=middle), progress=show)
+    assert updates == ["yunda", "ronghui", "best"]
+    assert list(result["data"]) == ["request", "ronghui", "yunda", "best"]
+    assert result["data"]["best"]["status"] == "failed"
+    assert result["meta"]["record_count"] == 2
+
+def test_one_slow_account_does_not_start_another_request_or_invalidate_other_prices(monkeypatch):
+    from threading import local
+    from service_v2_plugins.quote_prices_v2.payload import action
+    clock = local()
+    monkeypatch.setattr(action, "monotonic", lambda: getattr(clock, "now", 0))
+
+    def late(client, request):
+        provider(client, request)
+        clock.now = 29
+        try:
+            return provider(client, request)
+        finally:
+            clock.now = 0
+
+    result = run(broker, INPUT, providers=providers(best=late))
+    assert "超时" in result["data"]["best"]["error"]
+    assert result["data"]["yunda"]["quotes"] and result["data"]["ronghui"]["quotes"]

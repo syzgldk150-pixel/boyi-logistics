@@ -20,7 +20,7 @@ from tests.service_v2_package_fixture import build_production_plugin_fixture
 from tests.test_account_context import add_cookie, setup_account
 from tests.test_quote_best_v2 import FakeClient as BestFixture
 from tests.test_quote_ronghui_v2 import FakeClient as RonghuiFixture, configure_direct
-from tests.test_quote_yunda_v2 import Client as YundaFixture
+from tests.test_quote_yunda_v2 import SITE, Client as YundaFixture
 
 
 INPUT = {"address": "测试省测试市测试区虚构路1号", "weight": 1000, "volume": 1}
@@ -241,3 +241,42 @@ def test_real_zip_missing_cost_is_not_zero_or_prior_success(tmp_path, monkeypatc
     assert result["status"] == "FAILED", result
     assert all(result["data"][key]["quotes"] == [] for key in ACCOUNTS)
     assert result["meta"]["record_count"] == 0 and not host.receipts
+
+
+@pytest.mark.parametrize("delivery, mode", [("自提", "112"), ("派送", "111")])
+def test_real_zip_selected_yunda_actual_pieces_only(tmp_path, monkeypatch, delivery, mode):
+    host, fixtures, calls, _, _ = packaged_host(tmp_path, monkeypatch)
+    fixtures["yunda"].replacements.update({
+        "yunda_address": {"info": 1, "data": [{**SITE, "SpecialArea": {}}]},
+        "yunda_price": {"info": 1, "lb": 1, "data": {"CostTotal": "99.99", "DotCostTotal": "27.30",
+                          "DotSendCost": "0", "DotSubOrderCost": "1.50", "SubOrderCost": "9.50"}},
+    })
+    data = dict(INPUT, yunda_pieces=100, yunda_delivery=delivery)
+    result = host.execute(data, operation="quote", entrypoint="console")
+    assert result["status"] == "SUCCESS" and host.verified_outcome.accepted, result
+    assert result["meta"]["source_system"] == "yunda" and result["meta"]["record_count"] == 1
+    assert set(result["data"]) == {"request", "yunda"}
+    checked = result["data"]["yunda"]
+    row, = checked["quotes"]
+    assert row["pieces"] == 100 and row["amount"] == "27.35" and row["delivery_method"] == delivery
+    assert row["chargeable_weight"] == "1000.00" and checked["details"] == ["子单费 ¥1.50", "收派费 ¥0"]
+    assert {system for system, _, _ in calls} == {"yunda"}
+    body, = [b for _, name, b in calls if name == "yunda_price"]
+    assert body["ItemTotalNumber"] == "100" and body["ServiceType"] == mode
+    assert body["LogisticsId"] == "0" and body["CheckFixedCost"] == "1"
+
+
+def test_feishu_mirrored_optional_fields_do_not_enable_single_platform_recheck(tmp_path, monkeypatch):
+    host, _, calls, _, _ = packaged_host(tmp_path, monkeypatch)
+    result = host.execute(dict(INPUT, yunda_pieces=100, yunda_delivery="派送"), operation="quote", entrypoint="feishu")
+    assert result["status"] == "FAILED" and not calls
+
+
+@pytest.mark.parametrize("overrides", [
+    {"yunda_pieces": 100}, {"yunda_delivery": "派送"}, {"yunda_pieces": True, "yunda_delivery": "派送"},
+    {"yunda_pieces": 100, "yunda_delivery": "派送", "best_service": "1.123.SEND"},
+])
+def test_partial_or_mixed_single_carrier_input_rejected_before_any_read(overrides):
+    from service_v2_plugins.quote_prices_v2.payload.common import QuoteError, quote_inputs
+    with pytest.raises(QuoteError):
+        quote_inputs({**INPUT, **overrides})
