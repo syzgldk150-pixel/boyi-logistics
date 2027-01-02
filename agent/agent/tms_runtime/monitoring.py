@@ -6,7 +6,7 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime
 from typing import Any, Callable
 
@@ -17,6 +17,9 @@ from agent.tms_runtime.session_broker import get_session_broker
 
 POLL_INTERVAL_SEC = 60
 CACHE_TTL_SEC = 55
+# Leave time for access checks, serialization and HTTP delivery before the Agent deadline.
+_SUMMARY_SOURCE_SECONDS = metrics.BUDGETS["summary"][0] - 5
+_SUMMARY_SOURCE_LOCKS = {system: threading.Lock() for system in ("yunda", "ronghui")}
 
 DAILY_SIGN_SHEET_RESOURCE_KEY = "phase7.daily_sign_sheet"
 
@@ -407,34 +410,57 @@ def _collect_system_snapshot(system: str, *, force: bool, updated_at: str) -> di
 
 def _collect_systems_parallel(normalized: list[str], *, force: bool, updated_at: str,
                               pages_by_system: dict | None = None) -> list[dict[str, Any]]:
-    def collect(system):
-        if pages_by_system is None:
+    def collect(system, pages):
+        if pages is None:
             return _collect_system_snapshot(system, force=force, updated_at=updated_at)
-        return _source_snapshot(system, updated_at=updated_at, first_pages=pages_by_system[system])
+        return _source_snapshot(system, updated_at=updated_at, first_pages=pages)
 
     if len(normalized) <= 1:
-        return [metrics.measured_worker(f"{normalized[0]}_ms", collect, normalized[0])()]
+        system = normalized[0]
+        pages = None if pages_by_system is None else pages_by_system[system]
+        return [metrics.measured_worker(f"{system}_ms", collect, system, pages)()]
 
-    rows_by_system: dict[str, dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=len(normalized), thread_name_prefix="monitoring") as executor:
+    def unavailable(system, reason, message):
+        return _system_payload(
+            system=system, label="韵达" if system == "yunda" else "融辉 TMS", status="error",
+            status_label=reason, updated_at=updated_at, message=message,
+        )
+
+    def read_source(system):
+        # The HTTP call may still be draining after the dashboard deadline. Don't
+        # start another read for that platform or share its late result with a retry.
+        lock = _SUMMARY_SOURCE_LOCKS[system]
+        if not lock.acquire(blocking=False):
+            return unavailable(system, "读取中", "上次读取尚未结束，请稍后刷新。"), {}
+        try:
+            pages = {} if pages_by_system is not None else None
+            return collect(system, pages), pages
+        except Exception:
+            return unavailable(system, "接口异常", "消息来源读取失败，请稍后刷新。"), {}
+        finally:
+            lock.release()
+
+    executor = ThreadPoolExecutor(max_workers=len(normalized), thread_name_prefix="monitoring")
+    try:
         futures = {
-            executor.submit(metrics.measured_worker(f"{system}_ms", collect, system)): system
+            system: executor.submit(metrics.measured_worker(f"{system}_ms", read_source, system))
             for system in normalized
         }
-        for future in as_completed(futures):
-            system = futures[future]
-            try:
-                rows_by_system[system] = future.result()
-            except Exception:
-                rows_by_system[system] = _system_payload(
-                    system=system,
-                    label={"yunda": "韵达", "ronghui": "融辉 TMS"}.get(system, system),
-                    status="error",
-                    status_label="接口异常",
-                    updated_at=updated_at,
-                    message="消息来源读取失败，请稍后刷新。",
-                )
-    return [rows_by_system[system] for system in normalized]
+        done, _ = wait(futures.values(), timeout=_SUMMARY_SOURCE_SECONDS)
+        rows = []
+        for system, future in futures.items():
+            if future not in done:
+                rows.append(unavailable(system, "读取超时", "待办读取超时，本次未计入，正在重试。"))
+                continue
+            row, pages = future.result()
+            rows.append(row)
+            if pages_by_system is not None:
+                pages_by_system[system] = pages
+        return rows
+    finally:
+        # A context manager would wait for timed-out sources here. Each source
+        # closes its own sessions and can only return pages into its own future.
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _schedule_snapshot_refresh(normalized: list[str], *, force: bool = True) -> None:

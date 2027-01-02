@@ -114,7 +114,7 @@ class CustomerServiceModuleTests(unittest.TestCase):
             },
         ]
 
-        def fetch_accounts(self, *, force=True, prefer_cached=False):
+        def fetch_accounts(self, *, force=True, prefer_cached=False, timeout_seconds=None):
             return [dict(item) for item in accounts], ""
 
         def send_json(self, handler, status, payload):
@@ -604,11 +604,18 @@ class CustomerServiceModuleTests(unittest.TestCase):
 
     def test_problem_reply_stops_before_any_submission_if_account_check_times_out(self):
         app = self._build_app()
-        app._fetch_automation_accounts = lambda **kwargs: ([], "业务账号读取超时")
+        reads = []
+
+        def timeout(**kwargs):
+            reads.append(kwargs)
+            return [], "业务账号读取超时"
+
+        app._fetch_automation_accounts = timeout
         app._agent_request = lambda *args, **kwargs: self.fail("no write is allowed without an account")
         handler = _Handler(b'{}', {"Content-Type": "application/json", "X-Browser-Request-UUID": BROWSER_REQUEST_UUID})
         app._handle_customer_service_problem_agent_action(handler, "reply")
         self.assertEqual(app.sent_status, HTTPStatus.BAD_GATEWAY)
+        self.assertEqual(reads, [{"force": False, "prefer_cached": True, "timeout_seconds": 20}])
         self.assertIn("本次回复未提交", app.sent_payload["message"])
         self.assertIn("超时", app.sent_payload["message"])
 

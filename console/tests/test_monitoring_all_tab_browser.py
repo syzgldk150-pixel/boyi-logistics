@@ -5,6 +5,8 @@ more; a metric card can still narrow the list and shows a removable chip."""
 import json
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from console.tests.test_manual_saved_print_flow import ORIGIN, app as app, browser as browser
 from console.tests.test_spec_20261113_browser import serve_static
 
@@ -360,7 +362,83 @@ def test_problem_reply_shows_ai_suggestion_and_learns(app, browser):
         assert not errors
 
 
-def test_a_reply_lost_in_the_network_is_retried_with_the_same_request(app, browser):
+def test_reply_stays_open_through_failed_sync_and_late_rejection(app, browser):
+    """A list timeout must not swallow the later result of a single manual reply."""
+    html = app.template_env.get_template("portal.html").render(app_title="离线合成测试", settings=app.settings)
+    replies, errors = [], []
+    state = {"read": "ok"}
+
+    def serve(route):
+        parsed = urlparse(route.request.url)
+        if parsed.netloc != "console.test":
+            route.abort()
+        elif parsed.path == "/":
+            route.fulfill(content_type="text/html", body=html)
+        elif parsed.path == "/monitoring/summary":
+            if state["read"] == "timeout":
+                route.fulfill(json={"ok": False, "status": 504, "message": "同步超时。", "retryable": True})
+            elif state["read"] == "denied":
+                route.fulfill(status=403, json={"ok": False})
+            elif state["read"] == "partial":
+                route.fulfill(json={**REPLY_SNAPSHOT, "systems": [*REPLY_SNAPSHOT["systems"],
+                              {"system": "ronghui", "label": "融辉", "status": "error", "message": "读取超时"}]})
+            else:
+                route.fulfill(json=REPLY_SNAPSHOT)
+        elif parsed.path == "/monitoring/items":
+            items = [REPLY_ITEM, {"id": "another", "title": "其他待办", "occurred_at": "2026-01-01 08:00:00"}]
+            route.fulfill(json={"ok": True, "items": items, "total": len(items), "has_more": False})
+        elif parsed.path == "/customer-service/problems/reply":
+            replies.append(route)
+        elif not serve_static(route, parsed):
+            route.fulfill(status=404, body="")
+
+    with browser.new_context(viewport={"width": 390, "height": 844}) as context:
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        context.route("**/*", serve)
+        page.goto(ORIGIN)
+        page.click(".monitor-reply-toggle")
+        page.fill(".monitor-reply textarea", "合成回复草稿")
+        with page.expect_request("**/customer-service/problems/reply"):
+            page.click(".reply-form-save")
+        page.wait_for_selector(".reply-form-save:disabled")
+        state["read"] = "timeout"
+        page.click("[data-monitoring-refresh]")
+        page.locator("[data-monitoring-agent-status]").wait_for()
+        assert "同步超时" in page.inner_text("[data-monitoring-agent-status]")
+        assert "其他待办" not in page.inner_text("[data-monitoring-items]")
+        assert page.locator(".reply-form-save").is_disabled()
+        page.click('[data-monitoring-metric="problems"]')
+        assert page.locator(".monitor-reply").is_visible()
+        replies[0].fulfill(status=502, json={"ok": False, "message": "业务账号核对失败，本次回复未提交。"})
+        page.locator(".reply-form-message[data-tone=error]").wait_for()
+        assert "本次回复未提交" in page.inner_text(".reply-form-message")
+        assert page.locator(".reply-form-message").bounding_box()["width"] > 200
+
+        state["read"] = "partial"
+        page.click("[data-monitoring-refresh]")
+        page.locator("[data-monitoring-source-alert]").wait_for()
+        assert page.input_value(".monitor-reply textarea") == "合成回复草稿"
+        assert "本次回复未提交" in page.inner_text(".reply-form-message")
+        state["read"] = "ok"
+        page.click("[data-monitoring-refresh]")
+        page.locator("[data-monitoring-source-alert]").wait_for(state="hidden")
+        assert len(replies) == 1
+        assert page.input_value(".monitor-reply textarea") == "合成回复草稿"
+        page.keyboard.press("Escape")
+        page.get_by_text("其他待办", exact=True).first.wait_for()
+        page.click(".monitor-reply-toggle")
+        assert page.input_value(".monitor-reply textarea") == "合成回复草稿"
+        state["read"] = "denied"
+        page.click("[data-monitoring-refresh]")
+        page.locator("[data-monitoring-agent-status]").wait_for()
+        assert not page.locator("[data-monitoring-items] li").count()
+        assert not errors and len(replies) == 1
+
+
+@pytest.mark.parametrize("failure", ["network", "proxy", "invalid_success", "unknown"])
+def test_a_reply_lost_in_the_network_is_retried_with_the_same_request(app, browser, failure):
     replies = []
     body = app.template_env.get_template("portal.html").render(app_title="离线合成测试", message="",
                                                                 message_kind="info", settings=app.settings)
@@ -382,7 +460,12 @@ def test_a_reply_lost_in_the_network_is_retried_with_the_same_request(app, brows
             elif parsed.path == "/customer-service/problems/reply":
                 replies.append(route.request.headers.get("x-browser-request-uuid"))
                 if len(replies) == 1:
-                    route.abort("connectionreset")
+                    if failure == "network":
+                        route.abort("connectionreset")
+                    elif failure == "unknown":
+                        route.fulfill(status=502, json={"ok": False, "error_code": "WRITE_OUTCOME_UNKNOWN"})
+                    else:
+                        route.fulfill(status=502 if failure == "proxy" else 200, body="<html>gateway</html>")
                 else:
                     route.fulfill(content_type="application/json", body=json.dumps({"ok": True}))
             elif not serve_static(route, parsed):

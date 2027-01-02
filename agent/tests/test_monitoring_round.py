@@ -65,6 +65,60 @@ def test_summary_waits_for_both_sources_embeds_only_current_pages(monkeypatch):
     assert all("items" not in cat for row in cached["systems"] for cat in row["categories"])
 
 
+@pytest.mark.parametrize("slow", ["ronghui", "yunda"])
+def test_slow_source_cannot_hide_fast_pages_overlap_or_publish_late(monkeypatch, slow):
+    fast = "yunda" if slow == "ronghui" else "ronghui"
+    monkeypatch.setattr(monitoring, "_SNAPSHOT_CACHE", {})
+    started, fast_done, release = Event(), Event(), Event()
+    calls = []
+    real_wait = monitoring.wait
+
+    def source(system, *, updated_at, first_pages):
+        calls.append(system)
+        key = system + ":problems"
+        first_pages[key] = {"total": 1, "items": [{"id": system}]}
+        if system == slow:
+            started.set()
+            assert release.wait(5)
+        else:
+            fast_done.set()
+        return {"system": system, "status": "ok", "total_count": 1, "exception_count": 0,
+                "categories": [{"category_id": key, "count": 1}]}
+
+    def force_deadline(futures, *, timeout):
+        assert 0 < timeout < metrics.BUDGETS["summary"][0]
+        assert started.wait(2) and fast_done.wait(2)
+        # Trigger the deadline deterministically after the fast worker returns.
+        ordered = dict(zip(("yunda", "ronghui"), futures, strict=True))
+        assert ordered[fast].result(timeout=2)[0]["system"] == fast
+        return real_wait(futures, timeout=0)
+
+    monkeypatch.setattr(monitoring, "_source_snapshot", source)
+    monkeypatch.setattr(monitoring, "wait", force_deadline)
+    try:
+        first = monitoring.build_monitoring_snapshot(force=True, first_pages=True)
+        assert [row["system"] for row in first["systems"]] == ["yunda", "ronghui"]
+        failed = next(row for row in first["systems"] if row["system"] == slow)
+        assert failed["status"] == "error" and "超时" in failed["message"]
+        assert failed["categories"] == [] and failed["total_count"] is None
+        assert first["totals"]["total_pending"] is None and first["totals"][fast + "_pending"] == 1
+        assert set(first["first_pages"]) == {fast + ":problems"}
+        retry = monitoring.build_monitoring_snapshot(force=True, first_pages=True)
+        assert calls.count(slow) == 1 and calls.count(fast) == 2
+        assert set(retry["first_pages"]) == {fast + ":problems"}
+    finally:
+        release.set()
+        lock = monitoring._SUMMARY_SOURCE_LOCKS[slow]
+        assert lock.acquire(timeout=2)
+        lock.release()
+    assert set(first["first_pages"]) == {fast + ":problems"}
+    assert monitoring.build_monitoring_snapshot()["totals"]["total_pending"] is None
+    monkeypatch.setattr(monitoring, "wait", real_wait)
+    recovered = monitoring.build_monitoring_snapshot(force=True, first_pages=True)
+    assert recovered["totals"]["total_pending"] == 2
+    assert calls.count(slow) == 2
+
+
 def test_first_page_byte_limit_rejects_oversize_and_count_mismatch():
     snapshot = {"updated_at": "t", "systems": [{"system": "yunda", "categories": [
         {"category_id": key, "count": 1} for key in ["huge", "wrong", "valid"]]}]}

@@ -236,14 +236,15 @@
     allEntries = [];
     allPages.clear();
     activeCategory = null;
-    clearItems();
+    clearItems({ keepReply: retry });
     renderMetrics([]);
     setSyncFlags(null);
     setSourceAlert([]);
     setText(els.updated, retry ? '同步失败，正在重试' : '同步已暂停');
     if (els.updated) els.updated.dataset.status = 'error';
     els.agentStatus.hidden = false;
-    const message = retry ? '监控数据暂时无法获取，正在重试。' : error.message;
+    const timedOut = error.status === 504 || error.message?.includes('超时');
+    const message = retry ? (timedOut ? '待办同步超时，正在重试。' : '暂时无法更新待办，正在重试。') : error.message;
     setText(els.detailSubtitle, activeSource === 'all' ? '韵达 · 融辉 全部待办，按时间排序' : `${shortSource('', activeSource)} 全部待办，按时间排序`);
     const notice = els.agentStatus.querySelector('.notice-copy span');
     setText(notice, message);
@@ -363,7 +364,7 @@
     if (els.updated) els.updated.dataset.status = snapshot.stale ? 'stale' : 'ok';
     const categories = allCategories(snapshot);
     if (snapshot.systems.some((row) => row.stale || ['partial', 'error', 'auth_required'].includes(row.status))) {
-      clearItems();
+      clearItems({ keepReply: true });
       allEntries = [];
       allPages.clear();
     }
@@ -483,15 +484,27 @@
     syncExpanded(row, false);
   }
 
-  function clearItems() {
+  // A failed read invalidates the list, not an open reply. Keep its actual DOM
+  // node in place so focus, pending uploads and the eventual write result survive.
+  function keepOpenReply() {
+    if (expandedEntry?.operation !== 'reply') return false;
+    for (const row of Array.from(els.items.children)) {
+      if (row !== expandedEntry.row) row.remove();
+    }
+    return true;
+  }
+
+  function clearItems({ keepReply = false } = {}) {
     clearTimeout(itemRetryTimer);
-    dropExpandedCard();
+    if (!keepReply || !keepOpenReply()) {
+      dropExpandedCard();
+      els.items.replaceChildren();
+    }
     deferredRender = null;
     itemsRequest?.controller.abort();
     itemsRequest = null;
     itemsRequestSeq += 1;
     displayedItemsKey = '';
-    els.items.replaceChildren();
     els.pagination.hidden = true;
     els.next.dataset.hasMore = 'false';
     setOpenUrl('');
@@ -776,7 +789,7 @@
   }
 
   function snooze(row, key, button) {
-    if (expandedEntry?.row === row) collapseItem({ focus: false });
+    if (expandedEntry?.row === row && (!collapseItem({ focus: false }) || !row.isConnected)) return;
     if (snoozed.has(key)) {
       snoozed.delete(key);
       row.classList.remove('is-snoozed');
@@ -1162,8 +1175,8 @@
     }
     const payload = window.ProblemReplyForm.payload(fieldsNode, reply.form, draft.values);
     const replyText = payload.reply_text || '已提交提货/司机信息';
-    // A retry after an unknown network result keeps the request id, so the server reads back the same
-    // request instead of replying twice; a reply the server answered (even with a failure) gets a new id.
+    // A new request id is safe only after an explicit rejection. A proxy error,
+    // unreadable response or failed write verification cannot prove rejection.
     draft.uuid = draft.uuid || (window.crypto?.randomUUID ? window.crypto.randomUUID() : String(Date.now()));
     draft.values.sending = true;
     draft.values.error = '';
@@ -1182,10 +1195,10 @@
           payload
         })
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.ok === false) {
-        draft.uuid = '';
-        throw new Error(data.message || data.error?.message || `回复失败（${response.status}）`);
+      const data = await response.json().catch(() => null);
+      if (!response.ok || data?.ok !== true) {
+        if (data?.ok === false && data.error_code !== 'WRITE_OUTCOME_UNKNOWN') draft.uuid = '';
+        throw new Error(data?.message || data?.error?.message || `回复失败（${response.status}）`);
       }
       repliedItems.set(key, `已回复：${replyText}`);
       aiControllers.get(key)?.cancel();
@@ -1215,8 +1228,8 @@
     } catch (error) {
       draft.values.sending = false;
       draft.values.error = draft.uuid
-        ? '网络中断，不确定是否已提交；请先到原平台核对，再点“发送回复”（会按同一请求核对，不会重复回复）'
-        : `${error.message || '回复失败'}；内容已保留，可重试`;
+        ? '不确定是否已提交。请先到原平台核对回复记录，避免重复发送。'
+        : `${error.message || '回复失败。'} 草稿已保留。`;
       const next = replyForm(item, key, draft);
       current.replaceWith(next);
       current = next;
@@ -1306,7 +1319,14 @@
 
   function renderAll(failed) {
     lastFailures = failed;
-    if (expandedEntry) { deferredRender = () => renderAll(failed); return; }
+    if (expandedEntry) {
+      deferredRender = () => renderAll(failed);
+      if (expandedEntry.operation === 'reply') {
+        setItemsStatus(latestSnapshot ? '收起回复框后更新待办列表。' : '待办暂时无法更新，已保留当前回复框。',
+          latestSnapshot ? '' : 'error');
+      }
+      return;
+    }
     const expanded = new Set(Array.from(els.items.querySelectorAll('details[open]')).map((node) => node.dataset.itemId));
     const rows = allEntries.map(({ item, category }) => createMessageItem(item, expanded, category));
     // “稍后”的条目排在最后，其余按时间倒序。
@@ -1364,7 +1384,7 @@
       return;
     }
     if (results.some((result) => result.error || result.payload?.status === 'partial')) {
-      dropExpandedCard();
+      if (!keepOpenReply()) dropExpandedCard();
       deferredRender = null;
     }
     renderAll(failures(results));
@@ -1406,8 +1426,12 @@
     setItemsBusy(false);
   }
 
+  function replySending() {
+    return expandedEntry?.operation === 'reply' && replyDrafts.get(expandedEntry.replyKey)?.values.sending;
+  }
+
   function selectCard(key) {
-    if (!metricDefs[key]) return;
+    if (!metricDefs[key] || replySending()) return;
     clearItems();
     allEntries = [];
     allPages = new Map();
@@ -1421,7 +1445,7 @@
   }
 
   function selectAll() {
-    if (allActive && !cardFilter) return;
+    if (replySending() || (allActive && !cardFilter)) return;
     cardFilter = '';
     clearItems();
     allEntries = [];
@@ -1479,7 +1503,7 @@
   els.more?.addEventListener('click', loadMoreAll);
   els.sourceSwitch?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-source]');
-    if (!button || button.dataset.source === activeSource) return;
+    if (!button || button.dataset.source === activeSource || replySending()) return;
     activeSource = button.dataset.source;
     if (!allActive) { selectAll(); return; }
     latestSnapshotKey = '';

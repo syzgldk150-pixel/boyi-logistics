@@ -103,7 +103,11 @@ class CustomerServiceMixin:
         return public_accounts
 
     def _customer_service_account_maps(self, *, force: bool = False) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], str]:
-        accounts, warning = self._fetch_automation_accounts(force=force, prefer_cached=not force)
+        # Detail, contact and reply share a passive account read. Allow a brief Agent
+        # stall without retrying a write or accepting a previous account mapping.
+        accounts, warning = self._fetch_automation_accounts(
+            force=force, prefer_cached=not force, timeout_seconds=None if force else 20,
+        )
         public_accounts = self._customer_service_public_accounts(accounts)
         return public_accounts, {item["account_id"]: item for item in public_accounts}, warning
 
